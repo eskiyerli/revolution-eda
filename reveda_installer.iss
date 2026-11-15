@@ -14,7 +14,7 @@
 ; iscc /DSourceRoot="C:\Users\eskiye50\dist\revolution-eda\windows-amd64-py3.14\reveda" reveda_installer.iss
 
 #define MyAppName "Revolution EDA"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Revolution EDA"
 #define MyAppExeName "reveda.exe"
 #define MyAppDescription "Electronic Design Automation Software for Professional Custom IC Design Engineers from schematics to GDSII"

@@ -27,7 +27,7 @@ from revedaEditor.backend.pluginsLoader import (
 )
 from revedaEditor.gui.editorFactory import EditorFactory
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 
 def test_standard_view_never_dispatches_to_plugin(monkeypatch):
@@ -184,13 +184,13 @@ def test_min_app_version():
     assert pluginApi.checkPluginConfig(
         {"min_app_version": "0.8.0"}, APP_VERSION) == []
     issues = pluginApi.checkPluginConfig(
-        {"min_app_version": "1.0.1"}, APP_VERSION)
-    assert issues and "app >= 1.0.1" in issues[0]
+        {"min_app_version": "1.1.1"}, APP_VERSION)
+    assert issues and "app >= 1.1.1" in issues[0]
 
 
 def test_max_app_version():
     assert pluginApi.checkPluginConfig(
-        {"max_app_version": "1.0.0"}, APP_VERSION) == []
+        {"max_app_version": "1.1.0"}, APP_VERSION) == []
     issues = pluginApi.checkPluginConfig(
         {"max_app_version": "0.8.0"}, APP_VERSION)
     assert issues and "app <= 0.8.0" in issues[0]
