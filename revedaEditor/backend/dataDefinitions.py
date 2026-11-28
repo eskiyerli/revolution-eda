@@ -96,6 +96,11 @@ class schematicModes(editModes):
     drawWire: bool
     drawBus: bool
     drawText: bool
+    drawLine: bool
+    drawRect: bool
+    drawPolygon: bool
+    drawCircle: bool
+    drawEllipse: bool
     addInstance: bool
     nameNet: bool
 
@@ -131,6 +136,7 @@ class schematicSelectModes(selectModes):
     selectNet: bool
     selectPin: bool
     selectText: bool
+    selectShape: bool
 
 
 @dataclass

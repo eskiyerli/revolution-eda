@@ -60,7 +60,7 @@ assert_no_bundled_license() {
         echo "ERROR: Nuitka report not found: ${report_path}" >&2
         exit 1
     fi
-    if grep -qE '<module[^>]*name="revedaLicense(\.|")' "${report_path}"; then
+    if grep -qE '<module[[:space:]][^>]*name="revedaLicense(\.|")' "${report_path}"; then
         echo "ERROR: Private license module included in Nuitka report:" >&2
         grep -oE 'name="revedaLicense[^"]*"' "${report_path}" | sort -u >&2
         exit 1

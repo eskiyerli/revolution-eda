@@ -41,6 +41,50 @@
 # nuitka-project: --nofollow-import-to=plugins
 # nuitka-project: --nofollow-import-to=revedaLicense
 # nuitka-project: --nofollow-import-to=revedaLicense.*
+# Unused deps that must never ship in the core binary. They exist in the
+# dev venv for out-of-repo plugins (aiTerminal) and are pulled into the
+# dist only through guarded optional imports — mainly polars cloud I/O
+# providers (boto3/google.auth/azure.identity) and polars.testing
+# (hypothesis). Nofollow is safe: every consumer guards with find_spec/
+# try-except and degrades cleanly.
+# nuitka-project: --nofollow-import-to=boto3
+# nuitka-project: --nofollow-import-to=boto3.*
+# nuitka-project: --nofollow-import-to=botocore
+# nuitka-project: --nofollow-import-to=botocore.*
+# nuitka-project: --nofollow-import-to=anthropic
+# nuitka-project: --nofollow-import-to=anthropic.*
+# nuitka-project: --nofollow-import-to=openai
+# nuitka-project: --nofollow-import-to=openai.*
+# nuitka-project: --nofollow-import-to=google.auth
+# nuitka-project: --nofollow-import-to=google.auth.*
+# nuitka-project: --nofollow-import-to=google.genai
+# nuitka-project: --nofollow-import-to=google.genai.*
+# nuitka-project: --nofollow-import-to=google.generativeai
+# nuitka-project: --nofollow-import-to=google.generativeai.*
+# nuitka-project: --nofollow-import-to=google.ai
+# nuitka-project: --nofollow-import-to=google.ai.*
+# nuitka-project: --nofollow-import-to=google.api
+# nuitka-project: --nofollow-import-to=google.api.*
+# nuitka-project: --nofollow-import-to=google.api_core
+# nuitka-project: --nofollow-import-to=google.api_core.*
+# nuitka-project: --nofollow-import-to=google.rpc
+# nuitka-project: --nofollow-import-to=google.rpc.*
+# nuitka-project: --nofollow-import-to=grpc
+# nuitka-project: --nofollow-import-to=grpc.*
+# nuitka-project: --nofollow-import-to=azure
+# nuitka-project: --nofollow-import-to=azure.*
+# nuitka-project: --nofollow-import-to=fsspec
+# nuitka-project: --nofollow-import-to=fsspec.*
+# nuitka-project: --nofollow-import-to=s3fs
+# nuitka-project: --nofollow-import-to=s3fs.*
+# nuitka-project: --nofollow-import-to=gcsfs
+# nuitka-project: --nofollow-import-to=gcsfs.*
+# nuitka-project: --nofollow-import-to=adlfs
+# nuitka-project: --nofollow-import-to=adlfs.*
+# nuitka-project: --nofollow-import-to=hypothesis
+# nuitka-project: --nofollow-import-to=hypothesis.*
+# nuitka-project: --nofollow-import-to=polars.testing
+# nuitka-project: --nofollow-import-to=polars.testing.*
 # nuitka-project: --include-package=defaultPDK
 # nuitka-project: --include-package-data=defaultPDK
 # nuitka-project: --include-windows-runtime-dlls=yes
@@ -746,7 +790,22 @@ class revedaApp(QApplication):
             )
 
 
+def _create_installer_mutex():
+    """Hold a named mutex for the process lifetime so the Inno Setup installer
+    (AppMutex=RevolutionEDAMutex in reveda_installer.iss) can detect a running
+    instance instead of overwriting files in use. The handle is intentionally
+    leaked; Windows releases it on process exit."""
+    if platform.system() != "Windows":
+        return
+    try:
+        import ctypes
+        ctypes.windll.kernel32.CreateMutexW(None, False, "RevolutionEDAMutex")
+    except OSError:
+        pass
+
+
 def main():
+    _create_installer_mutex()
     parser = argparse.ArgumentParser(description="Revolution EDA")
     parser.add_argument(
         "--project",
@@ -764,7 +823,11 @@ def main():
     # Determine project directory
     project_dir = Path(args.project).expanduser().resolve() if args.project else None
 
-    app = revedaApp([sys.argv[0]] + qt_args, projectDir=project_dir,
+    # Replace sys.argv with just the program name and Qt args.
+    # This prevents Qt/Chromium from seeing our custom --project/--switching args.
+    sys.argv = [sys.argv[0]] + qt_args
+
+    app = revedaApp(sys.argv, projectDir=project_dir,
                     showSplash=args.switching)
     style_map = {"Windows": "Fusion", "Linux": "Fusion", "Darwin": "macOS"}
     style = style_map.get(platform.system())

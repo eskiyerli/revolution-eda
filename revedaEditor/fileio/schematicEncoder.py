@@ -4,6 +4,7 @@
 # Copyright (c) 2024-2026 Revolution Semiconductor
 
 import json
+import math
 from typing import Dict, Any
 
 from PySide6.QtCore import QPointF
@@ -15,6 +16,16 @@ import revedaEditor.fileio.schemaValidation as sv
 
 class schematicEncoder(json.JSONEncoder):
     def default(self, item: Any) -> Dict[str, Any]:
+        if isinstance(item, shp.schematicAnnotationEllipse):
+            return self._encodeAnnotationRectangular(item, "sae")
+        if isinstance(item, shp.schematicAnnotationRectangle):
+            return self._encodeAnnotationRectangular(item, "sar")
+        if isinstance(item, shp.schematicAnnotationLine):
+            return self._encodeAnnotationLine(item)
+        if isinstance(item, shp.schematicAnnotationCircle):
+            return self._encodeAnnotationCircle(item)
+        if isinstance(item, shp.schematicAnnotationPolygon):
+            return self._encodeAnnotationPolygon(item)
         if isinstance(item, shp.schematicGroup):
             return self._encodeSchematicGroup(item)
         if isinstance(item, shp.schematicSymbol):
@@ -26,6 +37,56 @@ class schematicEncoder(json.JSONEncoder):
         elif isinstance(item, shp.text):
             return self._encodeText(item)
         return super().default(item)
+
+    def _annotationRecord(self, item, recordType: str) -> Dict[str, Any]:
+        record = {
+            "type": recordType,
+            "ls": item.lineStyle,
+            "lw": item.lineWidth,
+        }
+        if item.note:
+            record["nt"] = item.note
+        return record
+
+    def _annotationPoint(self, item, point, sceneOrigin) -> tuple:
+        return self._subtract_point(item.mapToScene(point), sceneOrigin)
+
+    def _encodeAnnotationLine(self, item: shp.schematicAnnotationLine) -> Dict[str, Any]:
+        sceneOrigin = item.scene().origin
+        record = self._annotationRecord(item, "sal")
+        record.update({
+            "st": self._annotationPoint(item, item.start, sceneOrigin),
+            "end": self._annotationPoint(item, item.end, sceneOrigin),
+        })
+        return record
+
+    def _encodeAnnotationRectangular(self, item, recordType: str) -> Dict[str, Any]:
+        sceneOrigin = item.scene().origin
+        first = self._annotationPoint(item, item.rect.topLeft(), sceneOrigin)
+        second = self._annotationPoint(item, item.rect.bottomRight(), sceneOrigin)
+        xs = (first[0], second[0])
+        ys = (first[1], second[1])
+        record = self._annotationRecord(item, recordType)
+        record["br"] = (min(xs), min(ys), max(xs), max(ys))
+        return record
+
+    def _encodeAnnotationCircle(self, item: shp.schematicAnnotationCircle) -> Dict[str, Any]:
+        sceneOrigin = item.scene().origin
+        centre = self._annotationPoint(item, item.centre, sceneOrigin)
+        end = self._annotationPoint(item, item.end, sceneOrigin)
+        record = self._annotationRecord(item, "sac")
+        record.update({
+            "cen": centre,
+            "r": math.hypot(end[0] - centre[0], end[1] - centre[1]),
+        })
+        return record
+
+    def _encodeAnnotationPolygon(self, item: shp.schematicAnnotationPolygon) -> Dict[str, Any]:
+        sceneOrigin = item.scene().origin
+        record = self._annotationRecord(item, "sap")
+        record["ps"] = [self._annotationPoint(item, point, sceneOrigin)
+                        for point in item.points]
+        return record
 
     def _encodeSchematicSymbol(self, item: shp.schematicSymbol,
                                scene_origin: QPointF | None = None) -> Dict[str, Any]:

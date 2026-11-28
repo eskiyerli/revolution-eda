@@ -897,26 +897,56 @@ class netAnnotation(QGraphicsSimpleTextItem):
     def value(self, input: str):
         self.prepareGeometryChange()
         self.setText(input)
-        self.setRotation(self._parent.angle)
+        if self._parent:
+            self.setRotation(self._parent.angle)
         self.parentItem().update()
 
 
 class netName(QGraphicsSimpleTextItem):
+    MIN_ZOOM = 1
+
     def __init__(self, name: str, parent: schematicNet | None = None):
         super().__init__(name, parent)
         self._parent = parent
         self.setBrush(schlyr.wireBrush)
         self._nameConflict = False
         self._nameStrength = netNameStrengthEnum.NONAME
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         if self._parent:
-            self.setRotation(self._parent.angle)
+            self.syncRotation()
             self._draftLineCenter = self._parent.draftLine.center()
+
+    def syncRotation(self):
+        """Follow the net's rotation while keeping the text readable (never upside down)."""
+        if not self._parent:
+            return
+        rot = -self._parent.angle % 360
+        if 90 < rot <= 270:
+            rot -= 180
+        self.setRotation(rot)
+
+
+    def _textScale(self) -> float:
+        """Screen scale of the text: follows the view zoom but never drops below MIN_ZOOM."""
+        scene = self.scene()
+        views = scene.views() if scene else []
+        zoom = views[0].transform().m11() if views else 1.0
+        return max(zoom, self.MIN_ZOOM)
+
+    def boundingRect(self) -> QRectF:
+        r = super().boundingRect()
+        s = self._textScale()
+        return QRectF(r.x() * s, r.y() * s, r.width() * s, r.height() * s)
 
     def paint(self, painter, option, widget, /):
         if self._nameStrength == netNameStrengthEnum.SET or (
                 self._nameStrength != netNameStrengthEnum.NONAME
                 and getattr(self.scene(), "showResolvedNames", False)):
+            s = self._textScale()
+            painter.save()
+            painter.scale(s, s)
             super().paint(painter, option, widget)
+            painter.restore()
         else:
             # Do not paint the name if the strength is not SET
             pass
@@ -958,7 +988,7 @@ class netName(QGraphicsSimpleTextItem):
     def name(self, value: str):
         self.prepareGeometryChange()
         self.setText(value)
-        self.setRotation(self._parent.angle)
+        self.syncRotation()
         self.parentItem().update()
 
     @property
@@ -968,7 +998,7 @@ class netName(QGraphicsSimpleTextItem):
     @parent.setter
     def parent(self, parent: schematicNet):
         self._parent = parent
-        self.setRotation(self._parent.angle)
+        self.syncRotation()
         self._draftLineCenter = self._parent.draftLine.center()
 
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:

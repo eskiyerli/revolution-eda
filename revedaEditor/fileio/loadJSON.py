@@ -23,6 +23,7 @@ import revedaEditor.common.labels as lbl
 import revedaEditor.common.layoutShapes as lshp
 import revedaEditor.common.net as net
 import revedaEditor.common.params as prm
+from revedaEditor.connectivity import pinGeometry
 import revedaEditor.common.shapes as shp
 import revedaEditor.fileio.symbolEncoder as se
 import revedaEditor.fileio.schemaValidation as sv
@@ -64,9 +65,13 @@ def makeSymbolPinLocator(libraryDict):
                 continue
             if jsonItem.get("type") == "pin":
                 pinName = jsonItem.get("nam", "")
-                loc = jsonItem.get("loc", (0, 0))
-                st = jsonItem.get("st", (0, 0))
-                pinMap[pinName] = (loc[0] + st[0], loc[1] + st[1])
+                # Same transform the live editor applies
+                # (connectivity.pinGeometry) — NOT plain loc+st.
+                pinMap[pinName] = pinGeometry.pin_point(
+                    jsonItem.get("st", (0, 0)),
+                    jsonItem.get("loc", (0, 0)),
+                    jsonItem.get("ang", 0),
+                    jsonItem.get("fl", (1, 1)))
                 directions[pinName] = jsonItem.get("pd", "")
                 if jsonItem.get("nx"):
                     pinExprs[pinName] = jsonItem["nx"]
@@ -256,6 +261,11 @@ class schematicItems:
             "scn": self._createNet,
             "scp": self._createPin,
             "txt": self._createText,
+            "sal": self._createAnnotationLine,
+            "sar": self._createAnnotationRectangle,
+            "sae": self._createAnnotationEllipse,
+            "sac": self._createAnnotationCircle,
+            "sap": self._createAnnotationPolygon,
             "Group": self._createGroup,
         }
 
@@ -275,6 +285,58 @@ class schematicItems:
             if creator is not None:
                 return creator(item)
         return None
+
+    @staticmethod
+    def _annotationPoint(value) -> QPoint:
+        return QPoint(round(float(value[0])), round(float(value[1])))
+
+    @staticmethod
+    def _annotationStyle(item: dict) -> tuple[str, int]:
+        lineStyle = item.get("ls", "solid")
+        if lineStyle not in shp.schematicAnnotationMixin.lineStyles:
+            lineStyle = "solid"
+        try:
+            lineWidth = max(1, int(item.get("lw", 1)))
+        except (TypeError, ValueError):
+            lineWidth = 1
+        return lineStyle, lineWidth
+
+    def _createAnnotationLine(self, item):
+        lineStyle, lineWidth = self._annotationStyle(item)
+        return shp.schematicAnnotationLine(
+            self._annotationPoint(item["st"]),
+            self._annotationPoint(item["end"]), lineStyle, lineWidth,
+            item.get("nt", ""))
+
+    def _createAnnotationRectangle(self, item):
+        lineStyle, lineWidth = self._annotationStyle(item)
+        left, top, right, bottom = item["br"]
+        return shp.schematicAnnotationRectangle(
+            self._annotationPoint((left, top)),
+            self._annotationPoint((right, bottom)), lineStyle, lineWidth,
+            item.get("nt", ""))
+
+    def _createAnnotationEllipse(self, item):
+        lineStyle, lineWidth = self._annotationStyle(item)
+        left, top, right, bottom = item["br"]
+        return shp.schematicAnnotationEllipse(
+            self._annotationPoint((left, top)),
+            self._annotationPoint((right, bottom)), lineStyle, lineWidth,
+            item.get("nt", ""))
+
+    def _createAnnotationCircle(self, item):
+        lineStyle, lineWidth = self._annotationStyle(item)
+        centre = self._annotationPoint(item["cen"])
+        radius = round(float(item["r"]))
+        return shp.schematicAnnotationCircle(
+            centre, centre + QPoint(radius, 0), lineStyle, lineWidth,
+            item.get("nt", ""))
+
+    def _createAnnotationPolygon(self, item):
+        lineStyle, lineWidth = self._annotationStyle(item)
+        points = [self._annotationPoint(point) for point in item["ps"]]
+        return shp.schematicAnnotationPolygon(points, lineStyle, lineWidth,
+                                              item.get("nt", ""))
 
     def _createGroup(self, item):
         """Rebuild a persisted symbols-only schematic mosaic."""

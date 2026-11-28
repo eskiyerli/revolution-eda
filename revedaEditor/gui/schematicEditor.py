@@ -139,6 +139,10 @@ class schematicEditor(edw.editorWindow):
         self.findAction = QAction("Find/Replace...", self)
         self.findAction.setToolTip(
             "Find and replace instances, nets and pins by name")
+        createEllipseIcon = QIcon(":/icons/layer-shape-ellipse.png")
+        self.createEllipseAction = QAction(
+            createEllipseIcon, "Create Ellipse...", self)
+        self.createEllipseAction.setToolTip("Create Ellipse Annotation")
         self.pasteAction.setToolTip("Paste items from the system clipboard")
         self.checkRulesAction = QAction("Check Rules Setup...", self)
         self.checkRulesAction.setToolTip(
@@ -198,6 +202,12 @@ class schematicEditor(edw.editorWindow):
         self.menuCreate.addAction(self.createBusAction)
         self.menuCreate.addAction(self.createPinAction)
         self.menuCreate.addAction(self.createTextAction)
+        self.createShapeMenu = self.menuCreate.addMenu("Shape")
+        self.createShapeMenu.addAction(self.createLineAction)
+        self.createShapeMenu.addAction(self.createRectAction)
+        self.createShapeMenu.addAction(self.createPolygonAction)
+        self.createShapeMenu.addAction(self.createCircleAction)
+        self.createShapeMenu.addAction(self.createEllipseAction)
         self.menuCreate.addAction(self.createSymbolAction)
 
         # check menu
@@ -222,6 +232,7 @@ class schematicEditor(edw.editorWindow):
         self.selectMenu.addAction(self.selectNetAction)
         self.selectMenu.addAction(self.selectPinAction)
         self.selectMenu.addAction(self.selectTextAction)
+        self.selectMenu.addAction(self.selectShapeAction)
         self.selectMenu.addSeparator()
         self.selectMenu.addAction(self.removeSelectFilterAction)
         self.simulationMenu = QMenu("&Simulation")
@@ -240,6 +251,11 @@ class schematicEditor(edw.editorWindow):
         self.createInstAction.triggered.connect(self.createInstClick)
         self.createPinAction.triggered.connect(self.createPinClick)
         self.createTextAction.triggered.connect(self.createNoteClick)
+        self.createLineAction.triggered.connect(self.createLineClick)
+        self.createRectAction.triggered.connect(self.createRectClick)
+        self.createPolygonAction.triggered.connect(self.createPolygonClick)
+        self.createCircleAction.triggered.connect(self.createCircleClick)
+        self.createEllipseAction.triggered.connect(self.createEllipseClick)
         self.createSymbolAction.triggered.connect(self.createSymbolClick)
 
         self.objPropAction.triggered.connect(self.objPropClick)
@@ -263,6 +279,7 @@ class schematicEditor(edw.editorWindow):
         self.selectNetAction.triggered.connect(self.selectNetClick)
         self.selectPinAction.triggered.connect(self.selectPinClick)
         self.selectTextAction.triggered.connect(self.selectTextClick)
+        self.selectShapeAction.triggered.connect(self.selectShapeClick)
         self.removeSelectFilterAction.triggered.connect(self.removeSelectFilterClick)
         self.renumberInstanceAction.triggered.connect(self.renumberInstanceClick)
         self.ungroupItemsAction.triggered.connect(
@@ -285,6 +302,13 @@ class schematicEditor(edw.editorWindow):
         self.schematicToolbar.addAction(self.createNetAction)
         self.schematicToolbar.addAction(self.createBusAction)
         self.schematicToolbar.addAction(self.createPinAction)
+        self.schematicToolbar.addSeparator()
+        self.schematicToolbar.addAction(self.createLineAction)
+        self.schematicToolbar.addAction(self.createRectAction)
+        self.schematicToolbar.addAction(self.createPolygonAction)
+        self.schematicToolbar.addAction(self.createCircleAction)
+        self.schematicToolbar.addAction(self.createEllipseAction)
+        self.schematicToolbar.addSeparator()
         # self.schematicToolbar.addAction(self.createLabelAction)
         self.schematicToolbar.addAction(self.createSymbolAction)
         self.schematicToolbar.addSeparator()
@@ -296,6 +320,7 @@ class schematicEditor(edw.editorWindow):
         self.schematicToolbar.addAction(self.selectNetAction)
         self.schematicToolbar.addAction(self.selectPinAction)
         self.schematicToolbar.addAction(self.selectTextAction)
+        self.schematicToolbar.addAction(self.selectShapeAction)
         self.schematicToolbar.addAction(self.removeSelectFilterAction)
 
     def _schematicContextMenu(self):
@@ -350,7 +375,60 @@ class schematicEditor(edw.editorWindow):
         elif scene.editModes.drawPin:
             self._configureSchematicPin(activate=False)
         else:
+            for kind, (_title, modeName, _draftAttr) in self._ANNOTATION_SHAPES.items():
+                if getattr(scene.editModes, modeName):
+                    self._configureSchematicShape(kind, activate=False)
+                    return True
             return False
+        return True
+
+    _ANNOTATION_SHAPES = {
+        "line": ("Line", "drawLine", "_newAnnotationLine"),
+        "rect": ("Rectangle", "drawRect", "_newAnnotationRect"),
+        "polygon": ("Polygon", "drawPolygon", "_newAnnotationPolygon"),
+        "circle": ("Circle", "drawCircle", "_newAnnotationCircle"),
+        "ellipse": ("Ellipse", "drawEllipse", "_newAnnotationEllipse"),
+    }
+
+    def createLineClick(self, s):
+        self._configureSchematicShape("line", activate=True)
+
+    def createRectClick(self, s):
+        self._configureSchematicShape("rect", activate=True)
+
+    def createPolygonClick(self, s):
+        self._configureSchematicShape("polygon", activate=True)
+
+    def createCircleClick(self, s):
+        self._configureSchematicShape("circle", activate=True)
+
+    def createEllipseClick(self, s):
+        self._configureSchematicShape("ellipse", activate=True)
+
+    def _configureSchematicShape(self, kind: str, activate: bool = False) -> bool:
+        """Open the annotation shape style form and optionally arm its draw mode."""
+        scene = self.centralW.scene
+        title, modeName, draftAttr = self._ANNOTATION_SHAPES[kind]
+        options = scene.annotationShapeOptions.setdefault(
+            kind, {"lineStyle": "solid", "lineWidth": 1, "note": ""})
+        dlg = pdlg.createSchematicShapeDialog(self, title)
+        styleIndex = dlg.lineStyleCB.findData(options.get("lineStyle", "solid"))
+        dlg.lineStyleCB.setCurrentIndex(max(0, styleIndex))
+        dlg.lineWidthSpin.setValue(int(options.get("lineWidth", 1)))
+        dlg.noteEdit.setPlainText(str(options.get("note", "")))
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        options["lineStyle"] = dlg.lineStyleCB.currentData()
+        options["lineWidth"] = dlg.lineWidthSpin.value()
+        options["note"] = dlg.noteEdit.toPlainText().strip()
+        draft = getattr(scene, draftAttr, None)
+        if draft is not None:
+            draft.lineStyle = options["lineStyle"]
+            draft.lineWidth = options["lineWidth"]
+            draft.note = options["note"]
+        if activate:
+            scene.editModes.setMode(modeName)
+            self.messageLine.setText(scene.messages.get(modeName, ""))
         return True
 
     def _configureSchematicInstanceParams(self) -> bool:
@@ -776,6 +854,10 @@ class schematicEditor(edw.editorWindow):
     def selectTextClick(self, s=None):
         self.centralW.scene.selectModes.setMode("selectText")
         self.messageLine.setText("Select Only Text")
+
+    def selectShapeClick(self, s=None):
+        self.centralW.scene.selectModes.setMode("selectShape")
+        self.messageLine.setText("Select Only Shapes")
 
     def removeSelectFilterClick(self, s=None):
         self.centralW.scene.selectModes.setMode("selectAll")

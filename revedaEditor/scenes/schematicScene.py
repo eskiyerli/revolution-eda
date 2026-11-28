@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QGraphicsItem,
     QGraphicsItemGroup,
+    QGraphicsLineItem,
     QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsSceneMouseEvent,
@@ -82,11 +83,17 @@ class schematicScene(editorScene):
     wireEditFinished = Signal(snet.schematicNet)
     alignLineFinished = Signal(shp.alignLine)
     SCHEMATIC_SHAPES = (snet.schematicNet, shp.schematicPin, shp.text,
-                        shp.schematicSymbol, shp.schematicGroup)
+                        shp.schematicSymbol, shp.schematicGroup,
+                        shp.schematicAnnotationLine,
+                        shp.schematicAnnotationRectangle,
+                        shp.schematicAnnotationEllipse,
+                        shp.schematicAnnotationCircle,
+                        shp.schematicAnnotationPolygon)
     # Clipboard contract for editorScene.copySelectionToClipboard et al.
     _CLIPBOARD_ENCODER = schenc.schematicEncoder
     _CLIPBOARD_FACTORY = lj.schematicItems
-    _CLIPBOARD_TYPES = frozenset({"sys", "scn", "scp", "txt", "Group"})
+    _CLIPBOARD_TYPES = frozenset(
+        {"sys", "scn", "scp", "txt", "Group", "sal", "sar", "sae", "sac", "sap"})
     _CLIPBOARD_SHAPES = SCHEMATIC_SHAPES
 
     def __init__(self, parent):
@@ -124,13 +131,21 @@ class schematicScene(editorScene):
                                              rotateItem=False, changeOrigin=False,
                                              panView=False, zoomView=False, drawPin=False,
                                              drawWire=False, drawBus=False,
-                                             drawText=False, addInstance=False,
+                                             drawText=False, drawLine=False,
+                                             drawRect=False, drawPolygon=False,
+                                             drawCircle=False, drawEllipse=False,
+                                             addInstance=False,
                                              stretchItem=False, nameNet=False,
                                              alignItems=False)
         # Merge with parent's messages
         self.messages.update({
             'drawPin': 'Draw Pin', 'drawWire': 'Draw Wire', 'drawBus': 'Draw Bus',
             'drawText': 'Draw Text', 'addInstance': 'Add Instance',
+            'drawLine': 'Click for the first point of Line',
+            'drawRect': 'Click for the first corner of Rectangle',
+            'drawPolygon': 'Click for the first point of Polygon',
+            'drawCircle': 'Click for the centre of Circle',
+            'drawEllipse': 'Click for the first corner of Ellipse',
             'nameNet': 'Name Net', 'drawSymbol': 'Draw Symbol',
         })
 
@@ -138,7 +153,8 @@ class schematicScene(editorScene):
                                                      selectDevice=False,
                                                      selectNet=False,
                                                      selectPin=False,
-                                                     selectText=False)
+                                                     selectText=False,
+                                                     selectShape=False)
 
         # Initialize selection trackers
         self.selectedNet = None
@@ -161,6 +177,17 @@ class schematicScene(editorScene):
         self._newInstance = None
         self._newPin = None
         self._newText = None
+        self._newAnnotationLine = None
+        self._newAnnotationRect = None
+        self._newAnnotationEllipse = None
+        self._newAnnotationCircle = None
+        self._newAnnotationPolygon = None
+        self._polygonGuideLine = None
+        self._suppressPolygonRestart = False
+        self.annotationShapeOptions = {
+            kind: {"lineStyle": "solid", "lineWidth": 1}
+            for kind in ("line", "rect", "polygon", "circle", "ellipse")
+        }
         self._newNetNameObj = None
         self.textTuple = None
         self.netNameString = None
@@ -285,6 +312,17 @@ class schematicScene(editorScene):
             self._snapPointRect = self.defineSnapRect()
         return self._snapPointRect
 
+    @staticmethod
+    def _liveItem(item):
+        """Return item if its C++ object is still alive, else None.
+
+        Draft items (_newPin, _newNet, ...) can be destroyed outside the
+        draw flow — scene.clear() on reload, undo-stack truncation —
+        leaving a Python wrapper that raises RuntimeError on any call."""
+        if item is not None and shiboken6.isValid(item):
+            return item
+        return None
+
     @property
     def schemModes(self) -> ddef.schematicModes:
         """editModes narrowed to the schematic mode set for this scene."""
@@ -293,13 +331,20 @@ class schematicScene(editorScene):
     @property
     def drawMode(self):
         return any((self.schemModes.drawPin, self.schemModes.drawWire,
-                    self.schemModes.drawText))
+                    self.schemModes.drawBus, self.schemModes.drawText,
+                    self.schemModes.drawLine, self.schemModes.drawRect,
+                    self.schemModes.drawPolygon, self.schemModes.drawCircle,
+                    self.schemModes.drawEllipse))
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
         if event.button() == Qt.MouseButton.LeftButton and self.schemModes.stretchItem:
             mousePos = event.scenePos().toPoint()
-            self._initiateStretch(mousePos)
+            # Annotation shapes stretch themselves through their own item
+            # mouse handlers once armed (selected when stretch mode started);
+            # a press on one must not also start a wire stretch.
+            if not self._pressOnArmedAnnotation(mousePos):
+                self._initiateStretch(mousePos)
         elif self.selectedItemGroup and self.schemModes.moveItem:
             # A macro left open by an interrupted earlier move would nest
             # this one inside it; close it first.
@@ -336,11 +381,54 @@ class schematicScene(editorScene):
         if rawLoc is None or moveLoc is None:
             return
 
+        # Drop references to draft items destroyed outside the draw flow
+        # (scene reload, undo-stack truncation) before any call on them.
+        self._newInstance = self._liveItem(self._newInstance)
+        self._newPin = self._liveItem(self._newPin)
+        self._newNet = self._liveItem(self._newNet)
+        self._newText = self._liveItem(self._newText)
+        self._newAnnotationLine = self._liveItem(self._newAnnotationLine)
+        self._newAnnotationRect = self._liveItem(self._newAnnotationRect)
+        self._newAnnotationEllipse = self._liveItem(self._newAnnotationEllipse)
+        self._newAnnotationCircle = self._liveItem(self._newAnnotationCircle)
+        self._newAnnotationPolygon = self._liveItem(self._newAnnotationPolygon)
+        self._polygonGuideLine = self._liveItem(self._polygonGuideLine)
+        # A draft whose draw mode was abandoned mid-gesture (toolbar/menu
+        # mode switch) must not freeze half-drawn on the canvas.
+        draftModePairs = (
+            ("_newAnnotationLine", self.schemModes.drawLine),
+            ("_newAnnotationRect", self.schemModes.drawRect),
+            ("_newAnnotationEllipse", self.schemModes.drawEllipse),
+            ("_newAnnotationCircle", self.schemModes.drawCircle),
+            ("_newAnnotationPolygon", self.schemModes.drawPolygon),
+        )
+        if any(getattr(self, attribute) is not None and not modeActive
+               for attribute, modeActive in draftModePairs):
+            self._cancelAnnotationDraft()
+        self.newAlignLine = self._liveItem(self.newAlignLine)
+        if self._stretchNet is not None and not shiboken6.isValid(
+                self._stretchNet):
+            self._cancelStretch()
+
         if self._newInstance and self.schemModes.addInstance:
             self._newInstance.setPos(moveLoc)
         elif self._newPin and self.schemModes.drawPin:
 
             self._newPin.setPos(moveLoc - self._newPin.start)
+        elif self._newAnnotationLine and self.schemModes.drawLine:
+            self._newAnnotationLine.end = moveLoc
+        elif self._newAnnotationRect and self.schemModes.drawRect:
+            self._newAnnotationRect.end = moveLoc
+        elif self._newAnnotationEllipse and self.schemModes.drawEllipse:
+            self._newAnnotationEllipse.end = moveLoc
+        elif self._newAnnotationCircle and self.schemModes.drawCircle:
+            dx = moveLoc.x() - self._newAnnotationCircle.centre.x()
+            dy = moveLoc.y() - self._newAnnotationCircle.centre.y()
+            self._newAnnotationCircle.radius = (dx * dx + dy * dy) ** 0.5
+        elif (self.schemModes.drawPolygon and self._newAnnotationPolygon
+              and self._polygonGuideLine):
+            self._polygonGuideLine.setLine(
+                QLineF(self._newAnnotationPolygon.points[-1], moveLoc))
         elif self.schemModes.drawWire or self.schemModes.drawBus:
             if self._newNet is not None and self._newNet.scene() is None:
                 self._newNet = None  # removed while drawing (e.g. undo)
@@ -435,6 +523,19 @@ class schematicScene(editorScene):
             # Same for a stretch interrupted by a mode switch.
             if self._stretchNet is not None and not self.schemModes.stretchItem:
                 self._cancelStretch()
+            # An annotation draft whose draw mode was abandoned mid-gesture
+            # (toolbar/menu mode switch) is discarded, not committed.
+            annotationDraftModes = (
+                ("_newAnnotationLine", self.schemModes.drawLine),
+                ("_newAnnotationRect", self.schemModes.drawRect),
+                ("_newAnnotationEllipse", self.schemModes.drawEllipse),
+                ("_newAnnotationCircle", self.schemModes.drawCircle),
+                ("_newAnnotationPolygon", self.schemModes.drawPolygon),
+            )
+            if any(self._liveItem(getattr(self, attribute)) is not None
+                   and not modeActive
+                   for attribute, modeActive in annotationDraftModes):
+                self._cancelAnnotationDraft()
             # modifiers = QGuiApplication.keyboardModifiers()
             if self.schemModes.addInstance:
                 self._handleAddInstance(mousePos)
@@ -446,6 +547,16 @@ class schematicScene(editorScene):
                 self._handleDrawBus(self._releaseRawLoc(mousePos))
             elif self.schemModes.drawText:
                 self._handleDrawText(mousePos)
+            elif self.schemModes.drawLine:
+                self._handleDrawAnnotationLine(mousePos)
+            elif self.schemModes.drawRect:
+                self._handleDrawAnnotationRect(mousePos)
+            elif self.schemModes.drawEllipse:
+                self._handleDrawAnnotationEllipse(mousePos)
+            elif self.schemModes.drawCircle:
+                self._handleDrawAnnotationCircle(mousePos)
+            elif self.schemModes.drawPolygon:
+                self._handleDrawAnnotationPolygon(mousePos)
             elif self.schemModes.rotateItem:
                 self.rotateSelectedItems(mousePos)
             elif self.schemModes.stretchItem:
@@ -620,6 +731,7 @@ class schematicScene(editorScene):
         snapRect.setPos(snapPoint)
         self._wireWidth = width
 
+        self._newNet = self._liveItem(self._newNet)
         if self._newNet is not None and self._newNet.scene() is None:
             # In-progress segment was removed while drawing (e.g. undo).
             self._newNet = None
@@ -665,8 +777,9 @@ class schematicScene(editorScene):
         segment in manual mode, or a Manhattan two-segment route when
         auto-route is active. Returns the committed end point, or None for a
         degenerate click."""
-        draft = self._newNet
+        draft = self._liveItem(self._newNet)
         if draft is None:
+            self._newNet = None
             return None
         startPoint = draft.sceneEndPoints[0]
         corner = self._routeCorner(startPoint, snapPoint)
@@ -778,6 +891,7 @@ class schematicScene(editorScene):
     def _updateWirePreview(self, netEndPoint: QPoint) -> None:
         """Update the in-progress wire preview: a single constrained segment,
         or a two-segment Manhattan route when auto-route is active."""
+        self._newNet = self._liveItem(self._newNet)
         if self._newNet is None:
             self._wirePreviewTarget = None
             self._clearRouteGhost()
@@ -794,12 +908,14 @@ class schematicScene(editorScene):
             self._clearRouteGhost()
 
     def _ensureRouteGhost(self) -> snet.guideLine:
+        self._routeGhost = self._liveItem(self._routeGhost)
         if self._routeGhost is None or self._routeGhost.scene() is None:
             self._routeGhost = snet.guideLine(QPoint(0, 0), QPoint(0, 0))
             self.addItem(self._routeGhost)
         return self._routeGhost
 
     def _clearRouteGhost(self) -> None:
+        self._routeGhost = self._liveItem(self._routeGhost)
         if self._routeGhost is not None:
             if self._routeGhost.scene() is not None:
                 self.removeItem(self._routeGhost)
@@ -808,6 +924,7 @@ class schematicScene(editorScene):
     def _finishWire(self) -> None:
         """Terminate the in-progress wire, committing a pending segment, and
         close out the wire chain. The draw mode stays active."""
+        self._newNet = self._liveItem(self._newNet)
         if self._newNet is not None:
             draft = self._newNet
             if draft.scene() is not None:
@@ -832,6 +949,7 @@ class schematicScene(editorScene):
     def _cancelWire(self) -> None:
         """Drop the in-progress draft without committing its last segment;
         already-committed vertices stay (Escape during wire draw)."""
+        self._newNet = self._liveItem(self._newNet)
         if self._newNet is not None:
             if self._newNet.scene() is not None:
                 self.removeItem(self._newNet)
@@ -856,6 +974,7 @@ class schematicScene(editorScene):
         its start point (Backspace during wire drawing)."""
         if not (self.schemModes.drawWire or self.schemModes.drawBus):
             return
+        self._newNet = self._liveItem(self._newNet)
         if self._wireCommands:
             command = self._wireCommands.pop()
             resumePoint = self._wireResumePoints.pop()
@@ -908,6 +1027,7 @@ class schematicScene(editorScene):
                 self.findSnapPoint(self._cursorRawLoc(), {self._newNet}))
 
     def _handleAlignItemLine(self, eventLoc: QPoint) -> None:
+        self.newAlignLine = self._liveItem(self.newAlignLine)
         if self.newAlignLine is None:
             from PySide6.QtWidgets import (
                 QApplication,
@@ -996,8 +1116,156 @@ class schematicScene(editorScene):
         if self.textTuple:
             self._newText = self.addNote(mouseReleaseLoc, self.textTuple)
 
+    def _annotationStyle(self, kind: str) -> tuple[str, int, str]:
+        options = self.annotationShapeOptions.get(kind, {})
+        lineStyle = options.get("lineStyle", "solid")
+        if lineStyle not in shp.schematicAnnotationMixin.lineStyles:
+            lineStyle = "solid"
+        try:
+            lineWidth = max(1, int(options.get("lineWidth", 1)))
+        except (TypeError, ValueError):
+            lineWidth = 1
+        return lineStyle, lineWidth, str(options.get("note", ""))
+
+    def annotationLineDraw(self, start: QPoint, current: QPoint):
+        lineStyle, lineWidth, note = self._annotationStyle("line")
+        item = shp.schematicAnnotationLine(start, current, lineStyle, lineWidth, note)
+        self.addItem(item)
+        return item
+
+    def annotationRectDraw(self, start: QPoint, current: QPoint):
+        lineStyle, lineWidth, note = self._annotationStyle("rect")
+        item = shp.schematicAnnotationRectangle(start, current, lineStyle, lineWidth, note)
+        self.addItem(item)
+        return item
+
+    def annotationEllipseDraw(self, start: QPoint, current: QPoint):
+        lineStyle, lineWidth, note = self._annotationStyle("ellipse")
+        item = shp.schematicAnnotationEllipse(start, current, lineStyle, lineWidth, note)
+        self.addItem(item)
+        return item
+
+    def annotationCircleDraw(self, centre: QPoint, current: QPoint):
+        lineStyle, lineWidth, note = self._annotationStyle("circle")
+        item = shp.schematicAnnotationCircle(centre, current, lineStyle, lineWidth, note)
+        self.addItem(item)
+        return item
+
+    def _commitAnnotation(self, item, valid: bool) -> None:
+        if valid:
+            self.addUndoStack(item)
+        elif item.scene() is self:
+            self.removeItem(item)
+
+    def _handleDrawAnnotationLine(self, point: QPoint) -> None:
+        if self._newAnnotationLine is None:
+            self._newAnnotationLine = self.annotationLineDraw(point, point)
+            return
+        item = self._newAnnotationLine
+        self._newAnnotationLine = None
+        item.end = point
+        self._commitAnnotation(item, item.length > 1)
+
+    def _handleDrawAnnotationRect(self, point: QPoint) -> None:
+        if self._newAnnotationRect is None:
+            self._newAnnotationRect = self.annotationRectDraw(point, point)
+            return
+        item = self._newAnnotationRect
+        self._newAnnotationRect = None
+        item.end = point
+        self._commitAnnotation(item, item.width > 1 and item.height > 1)
+
+    def _handleDrawAnnotationEllipse(self, point: QPoint) -> None:
+        if self._newAnnotationEllipse is None:
+            self._newAnnotationEllipse = self.annotationEllipseDraw(point, point)
+            return
+        item = self._newAnnotationEllipse
+        self._newAnnotationEllipse = None
+        item.end = point
+        self._commitAnnotation(item, item.width > 1 and item.height > 1)
+
+    def _handleDrawAnnotationCircle(self, point: QPoint) -> None:
+        if self._newAnnotationCircle is None:
+            self._newAnnotationCircle = self.annotationCircleDraw(point, point)
+            return
+        item = self._newAnnotationCircle
+        self._newAnnotationCircle = None
+        dx = point.x() - item.centre.x()
+        dy = point.y() - item.centre.y()
+        item.radius = (dx * dx + dy * dy) ** 0.5
+        self._commitAnnotation(item, item.radius > 1)
+
+    def _handleDrawAnnotationPolygon(self, point: QPoint) -> None:
+        if self._suppressPolygonRestart:
+            self._suppressPolygonRestart = False
+            return
+        if self._newAnnotationPolygon is None:
+            lineStyle, lineWidth, note = self._annotationStyle("polygon")
+            self._newAnnotationPolygon = shp.schematicAnnotationPolygon(
+                [point], lineStyle, lineWidth, note)
+            self.addItem(self._newAnnotationPolygon)
+            self._polygonGuideLine = QGraphicsLineItem(QLineF(point, point))
+            self._polygonGuideLine.setPen(QPen(schlyr.guideLinePen))
+            self._polygonGuideLine.setZValue(100)
+            self.addItem(self._polygonGuideLine)
+            return
+        self._newAnnotationPolygon.addPoint(point)
+
+    def finishAnnotationPolygon(self, event=None) -> bool:
+        item = self._newAnnotationPolygon
+        if item is None:
+            return False
+        points = []
+        for point in item.points:
+            point = point.toPoint() if isinstance(point, QPointF) else QPoint(point)
+            if not points or point != points[-1]:
+                points.append(point)
+        if len(points) > 1 and points[-1] == points[0]:
+            points.pop()
+        item.points = points
+        self._newAnnotationPolygon = None
+        if self._polygonGuideLine is not None:
+            if self._polygonGuideLine.scene() is self:
+                self.removeItem(self._polygonGuideLine)
+            self._polygonGuideLine = None
+        self._commitAnnotation(item, len(points) >= 3)
+        if event is not None:
+            self._suppressPolygonRestart = True
+        return len(points) >= 3
+
+    def _isAnnotationDraft(self, item) -> bool:
+        return item in {
+            self._newAnnotationLine,
+            self._newAnnotationRect,
+            self._newAnnotationEllipse,
+            self._newAnnotationCircle,
+            self._newAnnotationPolygon,
+        }
+
+    def _cancelAnnotationDraft(self) -> None:
+        for attribute in (
+                "_newAnnotationLine", "_newAnnotationRect",
+                "_newAnnotationEllipse", "_newAnnotationCircle",
+                "_newAnnotationPolygon"):
+            item = self._liveItem(getattr(self, attribute))
+            if item is not None and item.scene() is self:
+                self.removeItem(item)
+            setattr(self, attribute, None)
+        guideLine = self._liveItem(self._polygonGuideLine)
+        if guideLine is not None and guideLine.scene() is self:
+            self.removeItem(guideLine)
+        self._polygonGuideLine = None
+        self._suppressPolygonRestart = False
+
+    def deselectAll(self) -> None:
+        self._cancelAnnotationDraft()
+        super().deselectAll()
+
     def _handleStretchItem(self, releasePos: QPoint):
-        if self._stretchNet:
+        self._stretchNet = self._liveItem(self._stretchNet)
+        self._stretchOriginalNet = self._liveItem(self._stretchOriginalNet)
+        if self._stretchNet or self._stretchBody is not None or \
+                self._stretchOriginalNet is not None:
             self._completeStretch(releasePos)
 
     def _cancelStretch(self) -> None:
@@ -1011,7 +1279,8 @@ class schematicScene(editorScene):
                 self.itemsRefSet.add(removedNet)
             for snapLinesSet in body['snapLines'].values():
                 for snapLine in list(snapLinesSet):
-                    if snapLine.scene() is not None:
+                    if shiboken6.isValid(
+                            snapLine) and snapLine.scene() is not None:
                         self.removeItem(snapLine)
             self._stretchBody = None
         else:
@@ -1019,7 +1288,8 @@ class schematicScene(editorScene):
             if origNet is not None and origNet.scene() is None:
                 self.addItem(origNet)
         if self._stretchNet is not None:
-            if self._stretchNet.scene() is not None:
+            if shiboken6.isValid(
+                    self._stretchNet) and self._stretchNet.scene() is not None:
                 self.removeItem(self._stretchNet)
             self._stretchNet = None
         self._stretchOriginalNet = None
@@ -1120,7 +1390,8 @@ class schematicScene(editorScene):
         finally:
             # Clean up: remove guideLine from scene, reset stretch state,
             # hide snap indicator, restore default cursor
-            if self._stretchNet and self._stretchNet.scene() is not None:
+            if self._stretchNet is not None and shiboken6.isValid(
+                    self._stretchNet) and self._stretchNet.scene() is not None:
                 self.removeItem(self._stretchNet)
             self._stretchNet = None
             self._stretchOriginalNet = None
@@ -1563,6 +1834,16 @@ class schematicScene(editorScene):
             return (bestNet, bestClickedEnd, bestAnchorEnd)
         return None
 
+    def _pressOnArmedAnnotation(self, mousePos: QPoint) -> bool:
+        """True when the stretch-mode press lands on an annotation shape whose
+        item-level stretch machinery is armed (selected at stretch activation)."""
+        probe = QRectF(mousePos.x() - 2, mousePos.y() - 2, 4, 4)
+        for item in self.items(probe):
+            if (isinstance(item, shp.schematicAnnotationMixin)
+                    and getattr(item, "stretch", False)):
+                return True
+        return False
+
     def _initiateStretch(self, mousePos: QPoint) -> bool:
         """
         Find nearest net endpoint within snap distance of mousePos.
@@ -1682,6 +1963,8 @@ class schematicScene(editorScene):
         for index, snapLinesSet in body['snapLines'].items():
             movedEnd = (body['p1'] if index == 0 else body['p2']) + delta
             for snapLine in list(snapLinesSet):
+                if not shiboken6.isValid(snapLine):
+                    continue
                 snapLine.draftLine = QLineF(movedEnd, snapLine.line().p2())
 
     def _completeBodyStretch(self, releasePos: QPoint) -> None:
@@ -1707,7 +1990,8 @@ class schematicScene(editorScene):
                     self.itemsRefSet.add(originalNet)
                 for snapLinesSet in body['snapLines'].values():
                     for snapLine in list(snapLinesSet):
-                        if snapLine.scene() is not None:
+                        if shiboken6.isValid(
+                                snapLine) and snapLine.scene() is not None:
                             self.removeItem(snapLine)
             else:
                 netsBefore = self.findSceneNetsSet()
@@ -1720,7 +2004,8 @@ class schematicScene(editorScene):
                 for index, snapLinesSet in body['snapLines'].items():
                     movedEnd = (body['p1'] if index == 0 else body['p2']) + delta
                     for snapLine in list(snapLinesSet):
-                        if snapLine.scene() is None:
+                        if not shiboken6.isValid(
+                                snapLine) or snapLine.scene() is None:
                             continue
                         farEnd = snapLine.line().p2().toPoint()
                         if farEnd != movedEnd:
@@ -1747,7 +2032,8 @@ class schematicScene(editorScene):
             self.logger.error(f"Error in _completeBodyStretch: {e}",
                               exc_info=True)
         finally:
-            if self._stretchNet and self._stretchNet.scene() is not None:
+            if self._stretchNet is not None and shiboken6.isValid(
+                    self._stretchNet) and self._stretchNet.scene() is not None:
                 self.removeItem(self._stretchNet)
             self._stretchNet = None
             self._stretchBody = None
@@ -1839,6 +2125,11 @@ class schematicScene(editorScene):
         if self.selectModes.selectPin and isinstance(item, shp.schematicPin):
             return True
         if self.selectModes.selectText and isinstance(item, shp.text):
+            return True
+        if self.selectModes.selectShape and isinstance(item, (
+                shp.schematicAnnotationLine, shp.schematicAnnotationRectangle,
+                shp.schematicAnnotationEllipse, shp.schematicAnnotationCircle,
+                shp.schematicAnnotationPolygon)):
             return True
         return False
 
@@ -2083,7 +2374,8 @@ class schematicScene(editorScene):
                     topLevelItems = filter(
                         lambda item: item.parentItem() is None
                         and isinstance(item, self.SCHEMATIC_SHAPES)
-                        and not self._isEipGhost(item),
+                        and not self._isEipGhost(item)
+                        and not self._isAnnotationDraft(item),
                         self.items())
                     # Stream items
                     for item in list(topLevelItems):
@@ -2263,6 +2555,16 @@ class schematicScene(editorScene):
                         self.setNetProperties(item)
                     elif isinstance(item, shp.text):
                         self.setTextProperties(item)
+                    elif isinstance(item, shp.schematicAnnotationEllipse):
+                        self.setAnnotationEllipseProperties(item)
+                    elif isinstance(item, shp.schematicAnnotationRectangle):
+                        self.setAnnotationRectProperties(item)
+                    elif isinstance(item, shp.schematicAnnotationLine):
+                        self.setAnnotationLineProperties(item)
+                    elif isinstance(item, shp.schematicAnnotationCircle):
+                        self.setAnnotationCircleProperties(item)
+                    elif isinstance(item, shp.schematicAnnotationPolygon):
+                        self.setAnnotationPolygonProperties(item)
                     elif isinstance(item, shp.schematicPin):
                         self.setSchematicPinProperties(item)
                     elif isinstance(item, snet.netName):
@@ -2599,6 +2901,140 @@ class schematicScene(editorScene):
             else:
                 newPin.netExpr = netExpr
             self.undoStack.push(us.addDeleteShapeUndo(self, newPin, item))
+
+    @staticmethod
+    def _setAnnotationDialogStyle(dlg, item) -> None:
+        index = dlg.lineStyleCB.findData(item.lineStyle)
+        dlg.lineStyleCB.setCurrentIndex(max(0, index))
+        dlg.lineWidthSpin.setValue(item.lineWidth)
+        dlg.noteEdit.setPlainText(item.note)
+
+    @staticmethod
+    def _annotationDialogStyle(dlg) -> tuple[str, int, str]:
+        return (dlg.lineStyleCB.currentData(), dlg.lineWidthSpin.value(),
+                dlg.noteEdit.toPlainText().strip())
+
+    @staticmethod
+    def _dialogPoint(xText: str, yText: str) -> QPoint:
+        return QPoint(round(float(xText.strip())), round(float(yText.strip())))
+
+    def setAnnotationLineProperties(self, item: shp.schematicAnnotationLine):
+        dlg = pdlg.annotationLinePropertyDialog(self.editorWindow)
+        sceneStartPoint = item.mapToScene(item.start).toPoint()
+        sceneEndPoint = item.mapToScene(item.end).toPoint()
+        dlg.startXLine.setText(str(sceneStartPoint.x()))
+        dlg.startYLine.setText(str(sceneStartPoint.y()))
+        dlg.endXLine.setText(str(sceneEndPoint.x()))
+        dlg.endYLine.setText(str(sceneEndPoint.y()))
+        self._setAnnotationDialogStyle(dlg, item)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            start = self.snapToGrid(self._dialogPoint(
+                dlg.startXLine.text(), dlg.startYLine.text()))
+            end = self.snapToGrid(self._dialogPoint(
+                dlg.endXLine.text(), dlg.endYLine.text()))
+        except ValueError:
+            self.logger.error("Annotation line points must be numeric.")
+            return
+        lineStyle, lineWidth, note = self._annotationDialogStyle(dlg)
+        newLine = shp.schematicAnnotationLine(start, end, lineStyle, lineWidth, note)
+        self.undoStack.push(us.addDeleteShapeUndo(self, newLine, item))
+
+    def _setAnnotationRectangularProperties(self, item, ellipse: bool) -> None:
+        dlgClass = (pdlg.annotationEllipsePropertyDialog if ellipse
+                    else pdlg.annotationRectPropertyDialog)
+        dlg = dlgClass(self.editorWindow)
+        topLeft = item.mapToScene(item.rect.topLeft()).toPoint()
+        bottomRight = item.mapToScene(item.rect.bottomRight()).toPoint()
+        left, right = min(topLeft.x(), bottomRight.x()), max(topLeft.x(), bottomRight.x())
+        top, bottom = min(topLeft.y(), bottomRight.y()), max(topLeft.y(), bottomRight.y())
+        dlg.rectLeftLine.setText(str(left))
+        dlg.rectTopLine.setText(str(top))
+        dlg.rectWidthLine.setText(str(right - left))
+        dlg.rectHeightLine.setText(str(bottom - top))
+        self._setAnnotationDialogStyle(dlg, item)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            start = self.snapToGrid(self._dialogPoint(
+                dlg.rectLeftLine.text(), dlg.rectTopLine.text()))
+            width = self.snapToBase(float(dlg.rectWidthLine.text()), self.snapTuple[0])
+            height = self.snapToBase(float(dlg.rectHeightLine.text()), self.snapTuple[1])
+        except ValueError:
+            shapeName = "ellipse" if ellipse else "rectangle"
+            self.logger.error(f"Annotation {shapeName} geometry must be numeric.")
+            return
+        if width <= 0 or height <= 0:
+            self.logger.error("Annotation width and height must be positive.")
+            return
+        lineStyle, lineWidth, note = self._annotationDialogStyle(dlg)
+        itemClass = (shp.schematicAnnotationEllipse if ellipse
+                     else shp.schematicAnnotationRectangle)
+        newItem = itemClass(start, start + QPoint(width, height),
+                            lineStyle, lineWidth, note)
+        self.undoStack.push(us.addDeleteShapeUndo(self, newItem, item))
+
+    def setAnnotationRectProperties(self, item: shp.schematicAnnotationRectangle):
+        self._setAnnotationRectangularProperties(item, ellipse=False)
+
+    def setAnnotationEllipseProperties(self, item: shp.schematicAnnotationEllipse):
+        self._setAnnotationRectangularProperties(item, ellipse=True)
+
+    def setAnnotationCircleProperties(self, item: shp.schematicAnnotationCircle):
+        dlg = pdlg.annotationCirclePropertyDialog(self.editorWindow)
+        centre = item.mapToScene(item.centre).toPoint()
+        dlg.centerXEdit.setText(str(centre.x()))
+        dlg.centerYEdit.setText(str(centre.y()))
+        dlg.radiusEdit.setText(str(item.radius))
+        self._setAnnotationDialogStyle(dlg, item)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            centre = self.snapToGrid(self._dialogPoint(
+                dlg.centerXEdit.text(), dlg.centerYEdit.text()))
+            radius = self.snapToBase(float(dlg.radiusEdit.text()), self.snapTuple[0])
+        except ValueError:
+            self.logger.error("Annotation circle geometry must be numeric.")
+            return
+        if radius <= 0:
+            self.logger.error("Annotation circle radius must be positive.")
+            return
+        lineStyle, lineWidth, note = self._annotationDialogStyle(dlg)
+        newCircle = shp.schematicAnnotationCircle(
+            centre, centre + QPoint(radius, 0), lineStyle, lineWidth, note)
+        self.undoStack.push(us.addDeleteShapeUndo(self, newCircle, item))
+
+    def setAnnotationPolygonProperties(self, item: shp.schematicAnnotationPolygon):
+        pointsTupleList = [
+            (item.mapToScene(point).toPoint().x(),
+             item.mapToScene(point).toPoint().y())
+            for point in item.points]
+        dlg = pdlg.annotationPolygonProperties(self.editorWindow, pointsTupleList)
+        self._setAnnotationDialogStyle(dlg, item)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            points = []
+            for row in range(dlg.tableWidget.rowCount()):
+                xItem = dlg.tableWidget.item(row, 1)
+                yItem = dlg.tableWidget.item(row, 2)
+                if xItem is None or yItem is None:
+                    continue
+                xText = xItem.text().strip()
+                yText = yItem.text().strip()
+                if not xText and not yText:
+                    continue
+                points.append(self.snapToGrid(self._dialogPoint(xText, yText)))
+        except ValueError:
+            self.logger.error("Annotation polygon points must be numeric.")
+            return
+        if len(points) < 3:
+            self.logger.error("Annotation polygon requires at least three points.")
+            return
+        lineStyle, lineWidth, note = self._annotationDialogStyle(dlg)
+        newPolygon = shp.schematicAnnotationPolygon(points, lineStyle, lineWidth, note)
+        self.undoStack.push(us.addDeleteShapeUndo(self, newPolygon, item))
 
     def hilightNets(self):
         """
@@ -3174,9 +3610,11 @@ class schematicScene(editorScene):
                 QPointF(value[0] + origin.x(), value[1] + origin.y()))
             return [point.x(), point.y()]
 
-        for key in ("st", "end", "loc"):
+        for key in ("st", "end", "loc", "cen"):
             if key in record:
                 record[key] = toLocal(record[key])
+        if "ps" in record:
+            record["ps"] = [toLocal(point) for point in record["ps"]]
         if "br" in record:
             x0, y0, x1, y1 = record["br"]
             corners = [toLocal((x0, y0)), toLocal((x1, y0)),

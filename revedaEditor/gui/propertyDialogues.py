@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QSpinBox,
@@ -286,6 +287,46 @@ class placeInstanceDialog(QDialog):
                 for row in self.labelRows if row["isEditable"]}
 
 
+def addAnnotationStyleRows(dialog, layout):
+    dialog.lineStyleCB = QComboBox(dialog)
+    dialog.lineStyleCB.addItem("Solid", "solid")
+    dialog.lineStyleCB.addItem("Dashed", "dashed")
+    dialog.lineStyleCB.setToolTip("Annotation outline style")
+    layout.addRow(QLabel("Line Style:"), dialog.lineStyleCB)
+    dialog.lineWidthSpin = QSpinBox(dialog)
+    dialog.lineWidthSpin.setRange(1, 20)
+    dialog.lineWidthSpin.setSingleStep(1)
+    dialog.lineWidthSpin.setToolTip("Annotation outline width in pixels")
+    layout.addRow(QLabel("Line Width:"), dialog.lineWidthSpin)
+    dialog.noteEdit = QPlainTextEdit(dialog)
+    dialog.noteEdit.setPlaceholderText(
+        "Machine-readable note for downstream tools (not displayed)")
+    dialog.noteEdit.setToolTip(
+        "Note text stored with the shape; downstream tools such as "
+        "layoutPilot read it. Only a small mark appears on the canvas.")
+    dialog.noteEdit.setFixedHeight(60)
+    layout.addRow(QLabel("Note:"), dialog.noteEdit)
+
+
+class createSchematicShapeDialog(QDialog):
+    def __init__(self, parent, shapeName: str):
+        super().__init__(parent)
+        self.setWindowTitle(f"Create {shapeName}")
+        self.setMinimumWidth(300)
+        QBtn = QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        self.mainLayout = QVBoxLayout()
+        self.fLayout = QFormLayout()
+        self.fLayout.setContentsMargins(10, 10, 10, 10)
+        addAnnotationStyleRows(self, self.fLayout)
+        self.mainLayout.addLayout(self.fLayout)
+        self.mainLayout.addWidget(QLabel("OK starts interactive placement; F3 reopens these options."))
+        self.buttonBox = QDialogButtonBox(QBtn)
+        self.buttonBox.accepted.connect(self.accept)
+        self.buttonBox.rejected.connect(self.reject)
+        self.mainLayout.addWidget(self.buttonBox)
+        self.setLayout(self.mainLayout)
+
+
 class rectPropertyDialog(QDialog):
     """
     Property dialog for symbol rectangles.
@@ -481,6 +522,43 @@ class symbolPolygonProperties(QDialog):
     def deleteRow(self, row, state):
         if state == 2:  # Checked state
             self.tableWidget.removeRow(row)
+
+
+class annotationRectPropertyDialog(rectPropertyDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Rectangle Annotation Properties")
+        addAnnotationStyleRows(self, self.fLayout)
+
+
+class annotationEllipsePropertyDialog(rectPropertyDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Ellipse Annotation Properties")
+        addAnnotationStyleRows(self, self.fLayout)
+
+
+class annotationCirclePropertyDialog(circlePropertyDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Circle Annotation Properties")
+        addAnnotationStyleRows(self, self.fLayout)
+
+
+class annotationLinePropertyDialog(linePropertyDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Line Annotation Properties")
+        addAnnotationStyleRows(self, self.fLayout)
+
+
+class annotationPolygonProperties(symbolPolygonProperties):
+    def __init__(self, parent: QWidget, tupleList: list):
+        super().__init__(parent, tupleList)
+        self.setWindowTitle("Polygon Annotation Properties")
+        styleLayout = QFormLayout()
+        addAnnotationStyleRows(self, styleLayout)
+        self.layout().insertLayout(0, styleLayout)
 
 
 class createPinDialog(QDialog):

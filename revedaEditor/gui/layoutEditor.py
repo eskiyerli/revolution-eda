@@ -48,7 +48,11 @@ laylyr = lazyPDKModule("layoutLayers")
 
 
 class layoutEditor(edw.editorWindow):
-    def __init__(self, viewItem: libb.viewItem, libraryDict: dict, libraryView) -> None:
+    def __init__(self, viewItem: libb.viewItem, libraryDict: dict, libraryView,
+                 pcellPreview: bool = False) -> None:
+        # Must be set before super().__init__ so _acquireCellviewLock skips
+        # locking the pcell.json file for read-only previews.
+        self._isPcellPreview = pcellPreview
         super().__init__(viewItem, libraryDict, libraryView)
         self.setWindowTitle(f"Layout Editor - {self.cellName} - {self.viewName}")
         self.setWindowIcon(QIcon(":/icons/edLayer-shape.png"))

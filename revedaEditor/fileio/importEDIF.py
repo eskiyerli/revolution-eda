@@ -37,6 +37,7 @@ from PySide6.QtWidgets import QMainWindow
 import revedaEditor.backend.libBackEnd as libb
 import revedaEditor.backend.libraryMethods as libm
 import revedaEditor.common.params as prm
+from revedaEditor.connectivity import pinGeometry
 import revedaEditor.fileio.schemaValidation as sv
 from revedaEditor.backend.edifBackEnd import (
     EdifCell,
@@ -651,10 +652,10 @@ class edifImporter:
         pinMap = {}
         for record in records:
             if isinstance(record, dict) and record.get("type") == "pin":
-                loc = record.get("loc", (0, 0))
-                st = record.get("st", (0, 0))
-                pinMap[record.get("nam", "")] = (
-                    loc[0] + st[0], loc[1] + st[1])
+                pinMap[record.get("nam", "")] = pinGeometry.pin_point(
+                    record.get("st", (0, 0)),
+                    record.get("loc", (0, 0)),
+                    record.get("ang", 0), record.get("fl", (1, 1)))
         return pinMap
 
     def _emitSheetPins(self, view: EdifView, records, transform):

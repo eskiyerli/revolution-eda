@@ -11,6 +11,7 @@ from PySide6.QtCore import (
     QLine,
     QLineF,
     QPoint,
+    QPointF,
     QRect,
     QRectF,
     Qt,
@@ -1016,7 +1017,9 @@ class symbolPolygon(symbolShape):
                                 self._CORNER_SIZE)
 
     def boundingRect(self) -> QRectF:
-        return self._polygon.boundingRect()
+        # Small margin like the other shapes: clicks exactly on a vertex or
+        # edge must still be delivered to the item for corner stretching.
+        return self._polygon.boundingRect().adjusted(-2, -2, 2, 2)
 
     @property
     def polygon(self):
@@ -1060,6 +1063,15 @@ class symbolPolygon(symbolShape):
                 return i, point
         return self._NO_SELECTION, None
 
+    def captureGeometry(self):
+        return [QPoint(point) for point in self._points]
+
+    def restoreGeometry(self, state):
+        self.prepareGeometryChange()
+        self._points = [QPoint(point) for point in state]
+        self._updatePolygon()
+        self.update()
+
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         super().mousePressEvent(event)
         if self._stretch:
@@ -1067,6 +1079,7 @@ class symbolPolygon(symbolShape):
             eventPos = event.pos().toPoint()
             index, point = self._findNearestPoint(eventPos)
             if point is not None:
+                self._stretchOldGeometry = self.captureGeometry()
                 self._selectedCorner = point
                 self._selectedCornerIndex = index
 
@@ -1087,6 +1100,15 @@ class symbolPolygon(symbolShape):
         super().mouseReleaseEvent(event)
 
         if self.stretch:
+            newGeometry = self.captureGeometry()
+            if (self._selectedCornerIndex != self._NO_SELECTION
+                    and hasattr(self, '_stretchOldGeometry')
+                    and newGeometry != self._stretchOldGeometry
+                    and self.scene()):
+                self.scene().undoStack.push(
+                    _undoStack().undoStretchShape(self.scene(), self,
+                                        self._stretchOldGeometry, newGeometry))
+                del self._stretchOldGeometry
             self._resetStretchState()
             self._stretch = False
 
@@ -1097,6 +1119,205 @@ class symbolPolygon(symbolShape):
         self.setCursor(Qt.ArrowCursor)
         self._selectedCorner = self._DEFAULT_CORNER
         self._selectedCornerIndex = self._NO_SELECTION
+
+
+class schematicAnnotationMixin:
+    lineStyles = ("solid", "dashed")
+
+    def _initAnnotationStyle(self, lineStyle: str = "solid", lineWidth: int = 1,
+                             note: str = ""):
+        self._lineStyle = lineStyle if lineStyle in self.lineStyles else "solid"
+        self._lineWidth = max(1, int(lineWidth))
+        self._note = note or ""
+
+    @property
+    def note(self) -> str:
+        """Free-form annotation text consumed by downstream tools; never
+        displayed on the canvas beyond a small presence mark."""
+        return self._note
+
+    @note.setter
+    def note(self, value: str):
+        value = value or ""
+        if value != self._note:
+            if bool(value) != bool(self._note):
+                self.prepareGeometryChange()
+            self._note = value
+            self.update()
+
+    def _paintAnnotationNoteMark(self, painter) -> None:
+        """Small page glyph at the shape's top-left indicating a note."""
+        if not self._note:
+            return
+        topLeft = self.boundingRect().topLeft()
+        x = topLeft.x() + 3.0
+        y = topLeft.y() + 3.0
+        painter.save()
+        markPen = QPen(painter.pen())
+        markPen.setWidth(1)
+        markPen.setStyle(Qt.SolidLine)
+        markPen.setCosmetic(True)
+        painter.setPen(markPen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        # Page outline: rectangle with the top-right corner folded.
+        painter.drawLine(QPointF(x, y), QPointF(x + 5, y))
+        painter.drawLine(QPointF(x + 5, y), QPointF(x + 7, y + 2))
+        painter.drawLine(QPointF(x + 7, y + 2), QPointF(x + 7, y + 9))
+        painter.drawLine(QPointF(x + 7, y + 9), QPointF(x, y + 9))
+        painter.drawLine(QPointF(x, y + 9), QPointF(x, y))
+        painter.drawLine(QPointF(x + 5, y), QPointF(x + 5, y + 2))
+        painter.drawLine(QPointF(x + 5, y + 2), QPointF(x + 7, y + 2))
+        painter.restore()
+
+    @property
+    def lineStyle(self) -> str:
+        return self._lineStyle
+
+    @lineStyle.setter
+    def lineStyle(self, value: str):
+        if value in self.lineStyles and value != self._lineStyle:
+            self._lineStyle = value
+            self.update()
+
+    @property
+    def lineWidth(self) -> int:
+        return self._lineWidth
+
+    @lineWidth.setter
+    def lineWidth(self, value: int):
+        value = max(1, int(value))
+        if value != self._lineWidth:
+            self._lineWidth = value
+            self.update()
+
+    def _annotationBoundingRect(self, baseRect: QRectF) -> QRectF:
+        """Grow the bounding rect so the note mark never paints outside it."""
+        if getattr(self, "_note", ""):
+            return baseRect.adjusted(0, 0, 10, 12)
+        return baseRect
+
+    def _annotationPen(self, selected: bool = False) -> QPen:
+        basePen = schlyr.selectedTextPen if selected else schlyr.textPen
+        pen = QPen(basePen)
+        pen.setWidth(self._lineWidth)
+        pen.setStyle(Qt.DashLine if self._lineStyle == "dashed" else Qt.SolidLine)
+        pen.setCosmetic(True)
+        return pen
+
+    def _setAnnotationZValue(self, selected: bool = False):
+        layer = schlyr.selectedTextLayer if selected else schlyr.textLayer
+        self.setZValue(layer.z)
+
+
+class schematicAnnotationLine(schematicAnnotationMixin, symbolLine):
+    def __init__(self, start: QPoint, end: QPoint, lineStyle: str = "solid",
+                 lineWidth: int = 1, note: str = ""):
+        symbolLine.__init__(self, start, end)
+        self._initAnnotationStyle(lineStyle, lineWidth, note)
+
+    def __repr__(self) -> str:
+        return f"schematicAnnotationLine({self._start}, {self._end})"
+
+    def boundingRect(self) -> QRectF:
+        return self._annotationBoundingRect(super().boundingRect())
+
+    def paint(self, painter, option, widget=None) -> None:
+        isSelected = self.isSelected()
+        painter.setPen(self._annotationPen(isSelected))
+        self._setAnnotationZValue(isSelected)
+        if isSelected and self._stretch:
+            painter.drawEllipse(self._start, self._ELLIPSE_SIZE,
+                                self._ELLIPSE_SIZE)
+            painter.drawEllipse(self._end, self._ELLIPSE_SIZE,
+                                self._ELLIPSE_SIZE)
+        painter.drawLine(self._line)
+        self._paintAnnotationNoteMark(painter)
+
+
+class schematicAnnotationRectangle(schematicAnnotationMixin, symbolRectangle):
+    def __init__(self, start: QPoint, end: QPoint, lineStyle: str = "solid",
+                 lineWidth: int = 1, note: str = ""):
+        symbolRectangle.__init__(self, start, end)
+        self._initAnnotationStyle(lineStyle, lineWidth, note)
+
+    def __repr__(self) -> str:
+        return f"schematicAnnotationRectangle({self._start}, {self._end})"
+
+    def boundingRect(self) -> QRectF:
+        return self._annotationBoundingRect(super().boundingRect())
+
+    def paint(self, painter, option, widget=None) -> None:
+        isSelected = self.isSelected()
+        painter.setPen(self._annotationPen(isSelected))
+        self._setAnnotationZValue(isSelected)
+        painter.drawRect(self._rect)
+        self._paintAnnotationNoteMark(painter)
+
+
+class schematicAnnotationEllipse(schematicAnnotationMixin, symbolRectangle):
+    def __init__(self, start: QPoint, end: QPoint, lineStyle: str = "solid",
+                 lineWidth: int = 1, note: str = ""):
+        symbolRectangle.__init__(self, start, end)
+        self._initAnnotationStyle(lineStyle, lineWidth, note)
+
+    def __repr__(self) -> str:
+        return f"schematicAnnotationEllipse({self._start}, {self._end})"
+
+    def boundingRect(self) -> QRectF:
+        return self._annotationBoundingRect(super().boundingRect())
+
+    def paint(self, painter, option, widget=None) -> None:
+        isSelected = self.isSelected()
+        painter.setPen(self._annotationPen(isSelected))
+        self._setAnnotationZValue(isSelected)
+        painter.drawEllipse(self._rect)
+        self._paintAnnotationNoteMark(painter)
+
+
+class schematicAnnotationCircle(schematicAnnotationMixin, symbolCircle):
+    def __init__(self, centre: QPoint, end: QPoint, lineStyle: str = "solid",
+                 lineWidth: int = 1, note: str = ""):
+        symbolCircle.__init__(self, centre, end)
+        self._initAnnotationStyle(lineStyle, lineWidth, note)
+
+    def __repr__(self) -> str:
+        return f"schematicAnnotationCircle({self._centre}, {self._end})"
+
+    def boundingRect(self) -> QRectF:
+        return self._annotationBoundingRect(super().boundingRect())
+
+    def paint(self, painter, option, widget=None) -> None:
+        isSelected = self.isSelected()
+        painter.setPen(self._annotationPen(isSelected))
+        self._setAnnotationZValue(isSelected)
+        if isSelected:
+            painter.drawEllipse(self._centre, 1, 1)
+        painter.drawEllipse(self._centre, self._radius, self._radius)
+        self._paintAnnotationNoteMark(painter)
+
+
+class schematicAnnotationPolygon(schematicAnnotationMixin, symbolPolygon):
+    def __init__(self, points: list, lineStyle: str = "solid",
+                 lineWidth: int = 1, note: str = ""):
+        symbolPolygon.__init__(self, points)
+        self._initAnnotationStyle(lineStyle, lineWidth, note)
+
+    def __repr__(self) -> str:
+        return f"schematicAnnotationPolygon({self._points})"
+
+    def boundingRect(self) -> QRectF:
+        return self._annotationBoundingRect(super().boundingRect())
+
+    def paint(self, painter, option, widget=None) -> None:
+        isSelected = self.isSelected()
+        painter.setPen(self._annotationPen(isSelected))
+        self._setAnnotationZValue(isSelected)
+        painter.drawPolygon(self._polygon)
+        if all((isSelected, self._stretch,
+                self._selectedCorner != self._DEFAULT_CORNER)):
+            painter.drawEllipse(self._selectedCorner, self._CORNER_SIZE,
+                                self._CORNER_SIZE)
+        self._paintAnnotationNoteMark(painter)
 
 
 class symbolPin(symbolShape):

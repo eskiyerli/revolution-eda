@@ -26,6 +26,7 @@ from typing import Callable
 import orjson
 
 import revedaEditor.common.params as prm
+from revedaEditor.connectivity import pinGeometry
 from revedaEditor.connectivity.adapters import fromRecords
 from revedaEditor.connectivity.resolve import resolve
 from revedaEditor.netlisting import vacaskFormat
@@ -71,9 +72,9 @@ def load_symbol_manifest(symbol_json: pathlib.Path
         kind = record.get("type")
         if kind == "pin":
             name = record.get("nam", "")
-            loc = record.get("loc", (0, 0))
-            st = record.get("st", (0, 0))
-            manifest.pins[name] = (loc[0] + st[0], loc[1] + st[1])
+            manifest.pins[name] = pinGeometry.pin_point(
+                record.get("st", (0, 0)), record.get("loc", (0, 0)),
+                record.get("ang", 0), record.get("fl", (1, 1)))
             manifest.directions[name] = record.get("pd", "")
             if record.get("nx"):
                 manifest.pinExprs[name] = record["nx"]

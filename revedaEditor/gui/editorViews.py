@@ -624,6 +624,11 @@ class schematicView(editorView):
             self.viewScene._netNameAuto = None
             # Set the edit mode to select item
             self.viewScene.editModes.setMode("selectItem")
+        elif self.viewScene.editModes.drawPolygon:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                # Finish the annotation polygon but stay in draw mode.
+                self.viewScene.finishAnnotationPolygon()
+                return
         elif (self.viewScene.editModes.drawWire or
               self.viewScene.editModes.drawBus):
             match event.key():
@@ -657,6 +662,10 @@ class schematicView(editorView):
             # this double-click must not start a new wire at the same point.
             self.viewScene._suppressWireRestart = True
             self.viewScene._finishWire()
+        elif self.viewScene.editModes.drawPolygon:
+            # Close the annotation polygon; the release that follows must
+            # not start a new polygon at the same point.
+            self.viewScene.finishAnnotationPolygon(event)
         super().mouseDoubleClickEvent(event)
 
 

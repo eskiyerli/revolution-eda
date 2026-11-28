@@ -297,8 +297,8 @@ class BaseDesignLibrariesView(QWidget):
             return
 
         # Open a layout editor for this pcell view
-        editor = layoutEditor(viewItemT.viewItem, self.libraryDict, self)
-        editor._isPcellPreview = True  # Mark as read-only pcell preview
+        editor = layoutEditor(viewItemT.viewItem, self.libraryDict, self,
+                              pcellPreview=True)
         self.appMainW.openViews[viewNameT] = editor
 
         # Create a default instance of the pcell and add it to the scene
@@ -323,13 +323,24 @@ class BaseDesignLibrariesView(QWidget):
             pcellInstance.instanceName = "I1"
             pcellInstance.setPos(QPoint(0, 0))
 
-            # Add to the scene
-            editor.centralW.scene.addItem(pcellInstance)
-            editor.centralW.scene.fitItemsInView()
+            # Add to the scene. Keep strong Python refs on the instance and
+            # its children via itemsRefSet: nothing else owns the wrappers,
+            # so GC would otherwise destroy the C++ items and empty the view.
+            scene = editor.centralW.scene
+            scene.addItem(pcellInstance)
+            refSet = getattr(scene, "itemsRefSet", None)
+            if refSet is not None:
+                refSet.add(pcellInstance)
+                stack = pcellInstance.childItems()
+                while stack:
+                    child = stack.pop()
+                    refSet.add(child)
+                    stack.extend(child.childItems())
         except Exception as e:
             self.logger.error(f"Error creating default pcell instance for {pcellRef}: {e}")
 
         editor.show()
+        editor.centralW.scene.fitItemsInView()
 
     def openCellView(self, viewItemT: ddef.viewItemTuple):
         from revedaEditor.gui.editorFactory import EditorFactory

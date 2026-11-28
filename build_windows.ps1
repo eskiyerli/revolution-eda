@@ -15,7 +15,7 @@
 #   .\build_windows.ps1 -SkipZip                 # dist folder only (for Inno Setup)
 
 param(
-    [string[]]$PythonVersions = @("3.13"),
+    [string[]]$PythonVersions = @("3.14"),
     [string]$VenvDir = $env:POETRY_VENV,
     [switch]$SkipZip
 )
@@ -26,12 +26,20 @@ $ScriptDir = $PSScriptRoot
 $ProjectName = "reveda"
 $EntryPoint = Join-Path $ScriptDir "reveda.py"
 
-# Pinned for reproducible builds; bump deliberately.
-$NuitkaVersion = "4.2.2"
+# Pinned for reproducible builds; bump deliberately. Keep in sync with the
+# nuitka constraint in pyproject.toml. 4.3.x is safe only because reveda.py
+# carries --experimental=disable-freelist-all (see AGENTS.md).
+$NuitkaVersion = "4.3.5"
 
 $VenvBase = if ($env:POETRY_VENV_BASE) { $env:POETRY_VENV_BASE } else { "C:\Users\eskiye50\poetryenvs" }
+$BuiltCount = 0
 $OutputBase = "C:\Users\eskiye50\dist"
 $Jobs = if ($env:NUITKA_JOBS) { [int]$env:NUITKA_JOBS } else { [Environment]::ProcessorCount }
+
+if ($VenvDir -and $PythonVersions.Count -gt 1) {
+    throw "-VenvDir/POETRY_VENV points at a single interpreter; build one " +
+        "Python version at a time or drop -VenvDir so envs are auto-detected."
+}
 
 function Assert-NoBundledLicense {
     param(
@@ -63,7 +71,7 @@ foreach ($PyVer in $PythonVersions) {
 
     # Find Poetry virtual environment
     if ($VenvDir) {
-        $MatchedDirs = @(Get-Item -Path $VenvDir -ErrorAction SilentlyContinue)
+        $MatchedDirs = @(Get-Item -LiteralPath $VenvDir -ErrorAction SilentlyContinue)
     } else {
         $Pattern = Join-Path $VenvBase "*py$PyVer"
         $MatchedDirs = Get-ChildItem -Directory -Path $Pattern -ErrorAction SilentlyContinue |
@@ -76,9 +84,9 @@ foreach ($PyVer in $PythonVersions) {
         continue
     }
     if ($MatchedDirs.Count -gt 1) {
-        $Msg = "Multiple Poetry envs match Python ${PyVer}; using $($MatchedDirs[0].Name). " +
-            "Pass -VenvDir or set POETRY_VENV to select a different one."
-        Write-Warning $Msg
+        throw "Multiple Poetry envs match Python ${PyVer}: " +
+            "$($MatchedDirs.FullName -join '; '). " +
+            "Pass -VenvDir or set POETRY_VENV to select one."
     }
 
     $PythonPath = Join-Path $MatchedDirs[0].FullName "Scripts\python.exe"
@@ -87,12 +95,22 @@ foreach ($PyVer in $PythonVersions) {
         continue
     }
 
+    # Verify the interpreter actually is the requested version; a wrong env
+    # would silently produce a mislabeled artifact.
+    $VenvPyVer = (& $PythonPath -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+    if ($LASTEXITCODE -ne 0 -or "$VenvPyVer".Trim() -ne $PyVer) {
+        throw "$PythonPath reports version '$VenvPyVer', expected $PyVer -- " +
+            "refusing to build a mislabeled artifact."
+    }
+
     Write-Host "Using Python: $PythonPath"
 
     # Ensure a pinned nuitka is installed
     Write-Host "Installing build dependencies (nuitka==$NuitkaVersion)..."
-    & $PythonPath -m pip install --upgrade pip | Out-Null
-    & $PythonPath -m pip install "nuitka==$NuitkaVersion" | Out-Null
+    & $PythonPath -m pip install --upgrade pip
+    if ($LASTEXITCODE -ne 0) { throw "pip self-upgrade failed for $PythonPath" }
+    & $PythonPath -m pip install "nuitka==$NuitkaVersion"
+    if ($LASTEXITCODE -ne 0) { throw "Failed to install nuitka==$NuitkaVersion" }
 
     # Output directory per Python version
     $OutputDir = Join-Path $OutputBase "revolution-eda\$ArtifactName"
@@ -122,10 +140,12 @@ foreach ($PyVer in $PythonVersions) {
     # Move .dist contents to final location
     $DistFolder = Join-Path $OutputDir "$ProjectName.dist"
     $FinalFolder = Join-Path $OutputDir $ProjectName
-    if (Test-Path $DistFolder) {
-        Write-Host "Organizing build output..."
-        Rename-Item -Path $DistFolder -NewName $ProjectName
+    if (-not (Test-Path $DistFolder)) {
+        throw "Expected Nuitka output $DistFolder was not produced " +
+            "(is --standalone still configured in reveda.py?)"
     }
+    Write-Host "Organizing build output..."
+    Rename-Item -Path $DistFolder -NewName $ProjectName
 
     # Ensure defaultPDK runtime data exists on disk next to the executable.
     # The PDK code itself is embedded via --include-package=defaultPDK in
@@ -159,12 +179,17 @@ foreach ($PyVer in $PythonVersions) {
         # Create zip artifact
         Write-Host "Creating zip artifact..."
         $ZipName = Join-Path $OutputBase "revolution-eda\${ArtifactName}.zip"
-        Compress-Archive -Path "$FinalFolder\*" -DestinationPath $ZipName -Force
+        Compress-Archive -Path $FinalFolder -DestinationPath $ZipName -Force
         Write-Host "Build completed! Artifact: $ZipName" -ForegroundColor Green
     } else {
         Write-Host "Build completed! Dist folder: $FinalFolder" -ForegroundColor Green
     }
+    $BuiltCount++
     Write-Host ""
 }
 
-Write-Host "All builds completed." -ForegroundColor Green
+if ($BuiltCount -eq 0) {
+    Write-Warning "No builds were produced."
+} else {
+    Write-Host "All builds completed ($BuiltCount of $($PythonVersions.Count))." -ForegroundColor Green
+}

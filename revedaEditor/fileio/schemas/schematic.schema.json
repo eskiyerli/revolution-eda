@@ -55,6 +55,11 @@
         { "$ref": "#/$defs/schematicPin" },
         { "$ref": "#/$defs/schematicText" },
         { "$ref": "#/$defs/schematicGroup" },
+        { "$ref": "#/$defs/annotationLine" },
+        { "$ref": "#/$defs/annotationRectangle" },
+        { "$ref": "#/$defs/annotationEllipse" },
+        { "$ref": "#/$defs/annotationCircle" },
+        { "$ref": "#/$defs/annotationPolygon" },
         { "$ref": "#/$defs/checkMarker" }
       ]
     },
@@ -84,8 +89,10 @@
         "nam": { "type": "string" },
         "ic": { "type": "integer" },
         "ld": { "type": "object" },
-        "nst": { "type": "object",
-                 "description": "netSet: inherited-connection overrides {exprName: localNetName} binding net expressions inside this instance's subcircuit" },
+        "nst": {
+          "type": "object",
+          "description": "netSet: inherited-connection overrides {exprName: localNetName} binding net expressions inside this instance's subcircuit"
+        },
         "loc": { "$ref": "#/$defs/point" },
         "ang": { "type": "number" },
         "ign": { "type": "integer" },
@@ -102,8 +109,10 @@
         "end": { "$ref": "#/$defs/point" },
         "nam": { "type": "string" },
         "ns": { "type": "integer" },
-        "nx": { "type": "string",
-                "description": "net expression '[@name[:default]]' evaluated by connectivity.resolve" }
+        "nx": {
+          "type": "string",
+          "description": "net expression '[@name[:default]]' evaluated by connectivity.resolve"
+        }
       }
     },
     "schematicPin": {
@@ -114,10 +123,14 @@
         "st": { "$ref": "#/$defs/point" },
         "pn": { "type": "string" },
         "pd": { "type": "string", "enum": ["Input", "Output", "Inout"] },
-        "pt": { "type": "string",
-                "enum": ["Signal", "Ground", "Power", "Clock", "Digital", "Analog"] },
-        "nx": { "type": "string",
-                "description": "net expression '[@name[:default]]' evaluated by connectivity.resolve" },
+        "pt": {
+          "type": "string",
+          "enum": ["Signal", "Ground", "Power", "Clock", "Digital", "Analog"]
+        },
+        "nx": {
+          "type": "string",
+          "description": "net expression '[@name[:default]]' evaluated by connectivity.resolve"
+        },
         "ang": { "type": "number" },
         "fl": { "$ref": "#/$defs/flipTuple" }
       }
@@ -135,6 +148,89 @@
         }
       },
       "description": "Persistent schematic mosaic containing independent symbols in group-local coordinates"
+    },
+    "annotationLineStyle": { "type": "string", "enum": ["solid", "dashed"] },
+    "annotationLineWidth": { "type": "integer", "minimum": 1 },
+    "annotationLine": {
+      "type": "object",
+      "required": ["type", "st", "end"],
+      "properties": {
+        "type": { "const": "sal" },
+        "st": { "$ref": "#/$defs/point" },
+        "end": { "$ref": "#/$defs/point" },
+        "ls": { "$ref": "#/$defs/annotationLineStyle" },
+        "lw": { "$ref": "#/$defs/annotationLineWidth" },
+        "nt": {
+          "type": "string",
+          "description": "Free-form annotation note consumed by downstream tools"
+        }
+      },
+      "description": "non-electrical schematic annotation line; ignored by connectivity and netlisting"
+    },
+    "annotationRectangle": {
+      "type": "object",
+      "required": ["type", "br"],
+      "properties": {
+        "type": { "const": "sar" },
+        "br": { "$ref": "#/$defs/rectCoords" },
+        "ls": { "$ref": "#/$defs/annotationLineStyle" },
+        "lw": { "$ref": "#/$defs/annotationLineWidth" },
+        "nt": {
+          "type": "string",
+          "description": "Free-form annotation note consumed by downstream tools"
+        }
+      },
+      "description": "non-electrical schematic annotation rectangle; br is [left, top, right, bottom]"
+    },
+    "annotationEllipse": {
+      "type": "object",
+      "required": ["type", "br"],
+      "properties": {
+        "type": { "const": "sae" },
+        "br": { "$ref": "#/$defs/rectCoords" },
+        "ls": { "$ref": "#/$defs/annotationLineStyle" },
+        "lw": { "$ref": "#/$defs/annotationLineWidth" },
+        "nt": {
+          "type": "string",
+          "description": "Free-form annotation note consumed by downstream tools"
+        }
+      },
+      "description": "non-electrical schematic annotation ellipse inscribed in br [left, top, right, bottom]"
+    },
+    "annotationCircle": {
+      "type": "object",
+      "required": ["type", "cen", "r"],
+      "properties": {
+        "type": { "const": "sac" },
+        "cen": { "$ref": "#/$defs/point" },
+        "r": { "type": "number", "exclusiveMinimum": 0 },
+        "ls": { "$ref": "#/$defs/annotationLineStyle" },
+        "lw": { "$ref": "#/$defs/annotationLineWidth" },
+        "nt": {
+          "type": "string",
+          "description": "Free-form annotation note consumed by downstream tools"
+        }
+      },
+      "description": "non-electrical schematic annotation circle"
+    },
+    "annotationPolygon": {
+      "type": "object",
+      "required": ["type", "ps"],
+      "properties": {
+        "type": { "const": "sap" },
+        "ps": {
+          "type": "array",
+          "minItems": 3,
+          "items": { "$ref": "#/$defs/point" }
+        },
+        "ls": { "$ref": "#/$defs/annotationLineStyle" },
+        "lw": { "$ref": "#/$defs/annotationLineWidth" },
+        "nt": {
+          "type": "string",
+          "description": "Free-form annotation note consumed by downstream tools"
+        }
+      },
+      "description": "non-electrical schematic annotation polygon"
     },
     "schematicText": {
       "type": "object",
