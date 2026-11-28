@@ -174,7 +174,12 @@ def _early_load_env():
     import argparse
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--project", type=str, default=None)
-    args, _ = parser.parse_known_args()
+    parser.add_argument("--switching", action="store_true")
+    args, qt_args = parser.parse_known_args()
+    
+    # Sanitize sys.argv to remove application-specific args before Qt imports.
+    # This prevents Qt/Chromium from seeing unrecognized options.
+    sys.argv = [sys.argv[0]] + qt_args
 
     base_path = Path(__file__).resolve().parent
     central_dir_name = ".reveda"
