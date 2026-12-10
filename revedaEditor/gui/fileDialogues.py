@@ -562,21 +562,23 @@ class gdsImportDialogue(QDialog):
 
     def onFileButtonClicked(self):
         gdsFileName, _ = QFileDialog.getOpenFileName(
-            self, caption="Select GDS file.", filter="GDS files (*.gds)"
+            self,
+            caption=layoutStream.IMPORT_DIALOG_TITLE,
+            filter=layoutStream.FILE_FILTER,
         )
         if not gdsFileName:
             return
 
         self.inputFileEdit.setText(gdsFileName)
         try:
-            gds_library = gdstk.read_gds(gdsFileName)
+            gds_library = layoutStream.readLayout(gdsFileName)
             self.unitEdit.setText(str(gds_library.unit))
             self.precisionEdit.setText(str(gds_library.precision))
         except Exception as e:
             self.unitEdit.clear()
             self.precisionEdit.clear()
             QMessageBox.warning(
-                self, "GDS Read Error", f"Could not read GDS metadata: {e}"
+                self, "Layout Read Error", f"Could not read layout metadata: {e}"
             )
 
 

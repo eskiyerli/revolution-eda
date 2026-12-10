@@ -323,3 +323,162 @@ def test_import_merge_mode_preserves_valid_json_for_empty_cell(tmp_path: Path):
     layoutFile = import_lib.libraryPath / "merged" / "layout.json"
     data = json.loads(layoutFile.read_text())
     assert len([item for item in data if item.get("type") == "Polygon"]) == 1
+
+
+def _write_cell_lib(path: Path, build, fmt="gds"):
+    lib = gdstk.Library(unit=1e-6, precision=1e-9)
+    build(lib)
+    if fmt == "oas":
+        lib.write_oas(str(path))
+    else:
+        lib.write_gds(str(path))
+
+
+def test_import_reads_oasis_files(tmp_path: Path):
+    """OASIS input must import through the same path as GDS."""
+    parent = _make_parent(tmp_path)
+    import_lib = _make_import_lib(tmp_path)
+
+    def build(lib):
+        cell = lib.new_cell("oas_cell")
+        cell.add(gdstk.rectangle((0, 0), (1, 2), layer=1, datatype=0))
+
+    oas_path = tmp_path / "oas_test.oas"
+    _write_cell_lib(oas_path, build, fmt="oas")
+
+    importer = gdsImporter(parent, oas_path, import_lib)
+    importer.importGDS()
+
+    layout_file = import_lib.libraryPath / "oas_cell" / "layout.json"
+    data = json.loads(layout_file.read_text())
+    polygon = next(item for item in data if item.get("type") == "Polygon")
+    assert polygon["ps"][2] == [1000, 2000]
+
+
+def test_import_maps_regular_array_references_to_instance_arrays(tmp_path: Path):
+    """An AREF becomes one Inst record with rows/cols/pitches, not one flat
+    placement and not several loose instances."""
+    parent = _make_parent(tmp_path)
+    import_lib = _make_import_lib(tmp_path)
+
+    def build(lib):
+        child = lib.new_cell("child")
+        child.add(gdstk.rectangle((0, 0), (1, 1), layer=1, datatype=0))
+        top = lib.new_cell("array_top")
+        top.add(gdstk.Reference(
+            child, origin=(2.0, 3.0), columns=3, rows=2, spacing=(5.0, 7.0)))
+
+    gds_path = tmp_path / "array.gds"
+    _write_cell_lib(gds_path, build)
+
+    importer = gdsImporter(parent, gds_path, import_lib)
+    importer.importGDS()
+
+    layout_file = import_lib.libraryPath / "array_top" / "layout.json"
+    data = json.loads(layout_file.read_text())
+    insts = [item for item in data if item.get("type") == "Inst"]
+    assert len(insts) == 1
+    inst = insts[0]
+    assert inst["rows"] == 2
+    assert inst["cols"] == 3
+    # spacing (x=5um, y=7um) -> colPitch 5000, rowPitch 7000 scene units
+    assert inst["cpt"] == pytest.approx(5000)
+    assert inst["rpt"] == pytest.approx(7000)
+
+
+def test_import_reads_instance_names_from_property_61(tmp_path: Path):
+    parent = _make_parent(tmp_path)
+    import_lib = _make_import_lib(tmp_path)
+
+    def build(lib):
+        child = lib.new_cell("child")
+        child.add(gdstk.rectangle((0, 0), (1, 1), layer=1, datatype=0))
+        top = lib.new_cell("named_top")
+        ref = gdstk.Reference(child, origin=(0, 0))
+        ref.set_gds_property(61, "XI42")
+        top.add(ref)
+
+    gds_path = tmp_path / "named.gds"
+    _write_cell_lib(gds_path, build)
+
+    importer = gdsImporter(parent, gds_path, import_lib)
+    importer.importGDS()
+
+    layout_file = import_lib.libraryPath / "named_top" / "layout.json"
+    data = json.loads(layout_file.read_text())
+    insts = [item for item in data if item.get("type") == "Inst"]
+    assert insts[0]["nam"] == "XI42"
+
+
+def test_import_counts_and_reports_skipped_layers(tmp_path: Path):
+    """Shapes on layers the PDK does not have must be counted and loudly
+    reported, not silently dropped."""
+    parent = _make_parent(tmp_path)
+    import_lib = _make_import_lib(tmp_path)
+
+    def build(lib):
+        cell = lib.new_cell("skip_cell")
+        cell.add(gdstk.rectangle((0, 0), (1, 1), layer=99, datatype=3))
+        cell.add(gdstk.rectangle((0, 0), (1, 1), layer=99, datatype=3))
+        cell.add(gdstk.rectangle((0, 0), (1, 1), layer=1, datatype=0))
+
+    gds_path = tmp_path / "skip.gds"
+    _write_cell_lib(gds_path, build)
+
+    importer = gdsImporter(parent, gds_path, import_lib)
+    importer.importGDS()
+
+    assert importer.skippedLayers == {(99, 3): 2}
+    warning_texts = [
+        str(call) for call in parent.logger.warning.call_args_list
+    ]
+    assert any("NOT imported" in text for text in warning_texts)
+
+    layout_file = import_lib.libraryPath / "skip_cell" / "layout.json"
+    data = json.loads(layout_file.read_text())
+    polygons = [item for item in data if item.get("type") == "Polygon"]
+    assert len(polygons) == 1  # only the known-layer shape
+
+
+def test_import_derives_label_height_from_magnification(tmp_path: Path):
+    parent = _make_parent(tmp_path)
+    import_lib = _make_import_lib(tmp_path)
+
+    def build(lib):
+        cell = lib.new_cell("label_cell")
+        cell.add(gdstk.Label("hi", (0, 0), magnification=0.5, layer=1, texttype=0))
+
+    gds_path = tmp_path / "label.gds"
+    _write_cell_lib(gds_path, build)
+
+    importer = gdsImporter(parent, gds_path, import_lib)
+    importer.importGDS()
+
+    layout_file = import_lib.libraryPath / "label_cell" / "layout.json"
+    data = json.loads(layout_file.read_text())
+    labels = [item for item in data if item.get("type") == "Label"]
+    assert len(labels) == 1
+    # 0.5 um text height = 500 scene units = 50 points at 10 units/point.
+    assert float(labels[0]["fh"]) == pytest.approx(50.0)
+
+
+def test_import_sanitizes_folder_unsafe_cell_names(tmp_path: Path):
+    """A cell name with a path separator must not write outside the library."""
+    parent = _make_parent(tmp_path)
+    import_lib = _make_import_lib(tmp_path)
+
+    def build(lib):
+        cell = lib.new_cell("evil/nested:name")
+        cell.add(gdstk.rectangle((0, 0), (1, 1), layer=1, datatype=0))
+
+    gds_path = tmp_path / "unsafe.gds"
+    _write_cell_lib(gds_path, build)
+
+    importer = gdsImporter(parent, gds_path, import_lib)
+    importer.importGDS()
+
+    created = [p.name for p in import_lib.libraryPath.iterdir() if p.is_dir()]
+    assert len(created) == 1
+    assert "/" not in created[0] and ":" not in created[0]
+    # Nothing written outside the library tree.
+    assert not (tmp_path / "nested").exists()

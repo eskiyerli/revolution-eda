@@ -27,7 +27,7 @@ class gdsExporter:
     __slots__ = ('_cellname', '_items', '_outputFileObj', '_libraryName',
                  '_unit', '_precision', '_dbu', '_topCell', '_itemCounter',
                  '_cellCache', '_instanceCache', '_pcellCache',
-                 '_layerMap', '_cellNameMap', '_flattenDepth', '_depth')
+                 '_layerMap', '_cellNameMap', '_flattenDepth', '_depth', '_sf')
 
     DEFAULT_UNIT = 1e-9
     DEFAULT_PRECISION = 1e-9
@@ -57,6 +57,7 @@ class gdsExporter:
         self._cellNameMap: dict = {}
         self._flattenDepth: int | None = None
         self._depth = 0
+        self._sf = 1.0
 
     @property
     def layerMap(self) -> dict:
@@ -100,11 +101,29 @@ class gdsExporter:
     def _buildLibrary(self) -> gdstk.Library:
         """Build and populate the gdstk.Library from self._items. Shared by all exporters."""
         self._outputFileObj.parent.mkdir(parents=True, exist_ok=True)
-        lib = gdstk.Library(unit=self._unit, precision=self._precision)
+        # Shapes are built in scene units. One scene unit is (1e-6 / dbu)
+        # meters; the stream stores user units of ``self._unit`` meters, so
+        # every coordinate and length is scaled by ``self._sf`` on emission.
+        # With the default 1 nm unit at dbu=1000 the factor is 1; with the
+        # conventional 1 um user unit it is 0.001 and the file comes out at
+        # its true physical size instead of a thousandfold too large.
+        scene_unit = 1e-6 / float(self._dbu or gdsExporter.DEFAULT_DBU)
+        unit = self._unit if self._unit and self._unit > 0 else scene_unit
+        sf = scene_unit / unit
+        # A nominally-unity factor must be exact: float division noise in
+        # scene_unit would otherwise smear every written integer coordinate.
+        self._sf = 1.0 if abs(sf - 1.0) < 1e-12 else sf
+        precision = self._precision if self._precision and self._precision > 0 else unit
+        lib = gdstk.Library(unit=unit, precision=min(precision, unit))
         self._topCell = lib.new_cell(self._mapCellName(self._cellname))
         for item in self._items:
             self.createCells(lib, item, self._topCell)
         return lib
+
+    @property
+    def sf(self) -> float:
+        """Scene-units to stream-user-units scale factor for this export."""
+        return getattr(self, "_sf", 1.0)
 
     def gdsExport(self):
         lib = self._buildLibrary()
@@ -210,6 +229,7 @@ class gdsExporter:
         # sync with Qt's scene placement.
         angle_rad, x_reflection = self._gdstk_transform(item.angle, item.flipTuple)
         origin = item.mapToItem(frameItem, QPointF(0, 0))
+        sf = self.sf
         ref_kwargs = {}
         if item.rows * item.cols > 1:
             # AREF: cols tile along the instance-local x axis, rows along y;
@@ -219,26 +239,32 @@ class gdsExporter:
             ref_kwargs = {
                 "columns": item.cols,
                 "rows": item.rows,
-                "spacing": (item.colPitch, item.rowPitch),
+                "spacing": (item.colPitch * sf, item.rowPitch * sf),
             }
         ref = gdstk.Reference(
             cellGDS,
-            origin=(origin.x(), origin.y()),
+            origin=(origin.x() * sf, origin.y() * sf),
             rotation=angle_rad,
             x_reflection=x_reflection,
             **ref_kwargs,
         )
+        if getattr(item, "instanceName", ""):
+            # Property 61 is where stream files conventionally carry an
+            # instance's name; readers use it to keep layout/schematic
+            # correspondence.
+            ref.set_gds_property(61, str(item.instanceName))
         parentCell.add(ref)
 
     def _processRectPin(self, item, parentCell, offset: Tuple[float, float] = (0.0, 0.0),
                         frameItem=None):
         ox, oy = offset
+        sf = self.sf
         corners = (
             item.rect.topLeft(), item.rect.topRight(),
             item.rect.bottomRight(), item.rect.bottomLeft(),
         )
         transformed = [
-            (point.x() - ox, point.y() - oy)
+            ((point.x() - ox) * sf, (point.y() - oy) * sf)
             for point in (item.mapToItem(frameItem, corner) for corner in corners)
         ]
 
@@ -249,6 +275,18 @@ class gdsExporter:
             datatype=datatype,
         )
         parentCell.add(rect)
+        pinName = getattr(item, "pinName", "") if isinstance(item, lshp.layoutPin) else ""
+        if pinName:
+            # The pin's name as text on the pin's own layer at its middle, so
+            # netlist-driven verification tools can tie the shape to its net.
+            xs = [x for x, _y in transformed]
+            ys = [y for _x, y in transformed]
+            parentCell.add(gdstk.Label(
+                text=str(pinName),
+                origin=((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2),
+                layer=gdsLayer,
+                texttype=datatype,
+            ))
 
     def processPath(self, item, parentCell, offset: Tuple[float, float] = (0.0, 0.0),
                     frameItem=None):
@@ -259,11 +297,13 @@ class gdsExporter:
         # rotation to recover the true endpoints.
         p1 = item.mapToItem(frameItem, item.draftLine.p1())
         p2 = item.mapToItem(frameItem, item.draftLine.p2())
+        sf = self.sf
         gdsLayer, datatype = self._emitLayer(item.layer)
         path = gdstk.FlexPath(
-            points=[(p1.x() - ox, p1.y() - oy), (p2.x() - ox, p2.y() - oy)],
-            width=item.width,
-            ends=(item.startExtend, item.endExtend),
+            points=[((p1.x() - ox) * sf, (p1.y() - oy) * sf),
+                    ((p2.x() - ox) * sf, (p2.y() - oy) * sf)],
+            width=item.width * sf,
+            ends=(item.startExtend * sf, item.endExtend * sf),
             simple_path=True,
             layer=gdsLayer,
             datatype=datatype,
@@ -287,11 +327,12 @@ class gdsExporter:
         # only the extra part).
         angle_rad, x_reflection = self._gdstk_transform(item.rotation(), item.flipTuple)
         origin = item.mapToItem(frameItem, item.start)
+        sf = self.sf
         gdsLayer, texttype = self._emitLayer(item.layer)
         label = gdstk.Label(
             text=item.labelText,
-            origin=(origin.x() - ox, origin.y() - oy),
-            magnification=float(item.fontHeight * self._dbu),
+            origin=((origin.x() - ox) * sf, (origin.y() - oy) * sf),
+            magnification=self._labelMagnification(item) * sf,
             rotation=angle_rad,
             x_reflection=x_reflection,
             layer=gdsLayer,
@@ -299,11 +340,22 @@ class gdsExporter:
         )
         parentCell.add(label)
 
+    @staticmethod
+    def _labelMagnification(item) -> float:
+        """Text height in scene units: the editor draws a label at ten scene
+        units per font-height point."""
+        try:
+            height = float(item.fontHeight)
+        except (TypeError, ValueError):
+            height = 0.0
+        return height * lshp.layoutLabel.LABEL_SCALE if height > 0 else 100.0
+
     def _processPolygon(self, item, parentCell, offset: Tuple[float, float] = (0.0, 0.0),
                         frameItem=None):
         ox, oy = offset
+        sf = self.sf
         transformed = [
-            (point.x() - ox, point.y() - oy)
+            ((point.x() - ox) * sf, (point.y() - oy) * sf)
             for point in (item.mapToItem(frameItem, point) for point in item.points)
         ]
 
@@ -319,6 +371,7 @@ class gdsExporter:
                          frameItem=None):
         via_key = (item.via.width, item.via.height, item.via.layer.name,
                    item.via.layer.purpose)
+        sf = self.sf
         if via_key not in self._cellCache:
             viaName = f"via_{item.via.width}_{item.via.height}_{item.via.layer.name}_{item.via.layer.purpose}"
             viaCell = library.new_cell(viaName)
@@ -327,7 +380,7 @@ class gdsExporter:
             viaGdsLayer, viaDatatype = self._emitLayer(item.via.layer)
             via = gdstk.rectangle(
                 (0, 0),
-                (item.via.width, item.via.height),
+                (item.via.width * sf, item.via.height * sf),
                 layer=viaGdsLayer,
                 datatype=viaDatatype,
             )
@@ -345,12 +398,12 @@ class gdsExporter:
         angle_rad, x_reflection = self._gdstk_transform(item.angle, item.flipTuple)
         viaArray = gdstk.Reference(
             cell=viaCell,
-            origin=(origin.x() - ox, origin.y() - oy),
+            origin=((origin.x() - ox) * sf, (origin.y() - oy) * sf),
             rotation=angle_rad,
             x_reflection=x_reflection,
             columns=item.xnum,
             rows=item.ynum,
-            spacing=(item.xs + item.width, item.ys + item.height),
+            spacing=((item.xs + item.width) * sf, (item.ys + item.height) * sf),
         )
         parentCell.add(viaArray)
         self._processViaEnclosure(item, parentCell, offset, frameItem)
@@ -377,6 +430,7 @@ class gdsExporter:
             return
 
         ox, oy = offset
+        sf = self.sf
         # Extent covering every cut, in the same (dbu) coordinate space as cuts.
         xStep = item.xs + item.via.width
         yStep = item.ys + item.via.height
@@ -402,7 +456,7 @@ class gdsExporter:
             points = []
             for dx, dy in margin_offsets:
                 parent_pt = item.mapToItem(frameItem, QPointF(base.x() + dx, base.y() + dy))
-                points.append((parent_pt.x() - ox, parent_pt.y() - oy))
+                points.append(((parent_pt.x() - ox) * sf, (parent_pt.y() - oy) * sf))
             gdsLayer, datatype = self._emitLayer(layer)
             metal = gdstk.Polygon(
                 points=points,
@@ -468,20 +522,23 @@ class gdsExporter:
             getattr(item, 'angle', 0.0),
             getattr(item, 'flipTuple', (1, 1)),
         )
+        sf = self.sf
         ref_kwargs = {}
         if getattr(item, "rows", 1) * getattr(item, "cols", 1) > 1:
             ref_kwargs = {
                 "columns": item.cols,
                 "rows": item.rows,
-                "spacing": (item.colPitch, item.rowPitch),
+                "spacing": (item.colPitch * sf, item.rowPitch * sf),
             }
         ref = gdstk.Reference(
             pcellGDS,
-            origin=(origin.x(), origin.y()),
+            origin=(origin.x() * sf, origin.y() * sf),
             rotation=angle_rad,
             x_reflection=x_reflection,
             **ref_kwargs,
         )
+        if getattr(item, "instanceName", ""):
+            ref.set_gds_property(61, str(item.instanceName))
         parentCell.add(ref)
 
     @staticmethod
