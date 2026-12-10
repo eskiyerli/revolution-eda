@@ -1982,6 +1982,8 @@ class layoutScene(editorScene):
 
     def loadDesign(self, filePathObj: pathlib.Path) -> bool:
         """Load the layout cell from the given JSON file."""
+        self.loadFailed = False
+        self.droppedLoadRecords = 0
         try:
             with filePathObj.open("rb") as file:
                 decodedData = orjson.loads(file.read())
@@ -1993,6 +1995,7 @@ class layoutScene(editorScene):
                     self.logger.error(
                         f"Layout compatibility error in "
                         f"'{filePathObj.name}': {err}")
+                self.loadFailed = True
                 return False
             if compatibility.migrated:
                 self.logger.info(
@@ -2049,9 +2052,11 @@ class layoutScene(editorScene):
             return True
         except orjson.JSONDecodeError:
             self.logger.error("Invalid file format.")
+            self.loadFailed = True
             return False
         except Exception as e:
             self.logger.error(f"Unexpected error loading layout: {e}")
+            self.loadFailed = True
             return False
 
     def createLayoutItems(self, decoded_data: List[Dict[str, Any]]) -> None:
@@ -2075,6 +2080,7 @@ class layoutScene(editorScene):
         refAdd = refSet.add if refSet is not None else None
         addItem = self.addItem
         try:
+            dropped = 0
             for item in decoded_data:
                 if isinstance(item, dict):
                     try:
@@ -2088,9 +2094,20 @@ class layoutScene(editorScene):
                                     child = stack.pop()
                                     refAdd(child)
                                     stack.extend(child.childItems())
+                        else:
+                            # The factory only returns None when a known
+                            # record could not be reconstructed — lost data.
+                            dropped += 1
                     except Exception as e:
+                        dropped += 1
                         self.logger.error(
                             f"Layout record skipped on load: {e}")
+            if dropped:
+                self.droppedLoadRecords += dropped
+                self.logger.error(
+                    f"{dropped} layout record(s) could not be reconstructed; "
+                    "the in-memory layout is incomplete. Saving over the "
+                    "file is blocked on close.")
         finally:
             self.setItemIndexMethod(index_method)
             if hasattr(self, "_applyObjectFilters"):

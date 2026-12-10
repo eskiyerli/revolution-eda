@@ -687,7 +687,14 @@ class schematicEditor(edw.editorWindow):
     def closeEvent(self, event):
         try:
             if self._lockHeld:
-                self.centralW.scene.saveSchematic(self.file)
+                if self.centralW.scene.loadIncomplete:
+                    self.appMainW.logger.error(
+                        f"NOT saving {self.cellName}/{self.viewName} on close: "
+                        "the load was incomplete, so the in-memory design "
+                        "does not represent the file on disk. The original "
+                        "file is left untouched.")
+                else:
+                    self.centralW.scene.saveSchematic(self.file)
             if self.parentEditor is not None:
                 self.parentEditor.centralW.scene.reloadScene()
                 parentScene = self.parentEditor.centralW.scene

@@ -982,7 +982,14 @@ class layoutEditor(edw.editorWindow):
     def closeEvent(self, event):
         try:
             if not getattr(self, '_isPcellPreview', False) and self._lockHeld:
-                self.centralW.scene.saveLayoutCell(self.file)
+                if self.centralW.scene.loadIncomplete:
+                    self.appMainW.logger.error(
+                        f"NOT saving {self.cellName}/{self.viewName} on close: "
+                        "the load was incomplete, so the in-memory layout "
+                        "does not represent the file on disk. The original "
+                        "file is left untouched.")
+                else:
+                    self.centralW.scene.saveLayoutCell(self.file)
             if self.parentEditor is not None:
                 self.parentEditor.centralW.scene.reloadScene()
             cellViewNameTuple = ddef.viewNameTuple(

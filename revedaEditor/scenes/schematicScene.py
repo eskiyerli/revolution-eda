@@ -2451,6 +2451,8 @@ class schematicScene(editorScene):
             FileNotFoundError: If the specified file doesn't exist
             KeyError: If required grid settings are missing
         """
+        self.loadFailed = False
+        self.droppedLoadRecords = 0
         try:
             with filePathObj.open("rb") as file:
                 decodedData = orjson.loads(file.read())
@@ -2462,6 +2464,7 @@ class schematicScene(editorScene):
                     self.logger.error(
                         f"Schematic compatibility error in "
                         f"'{filePathObj.name}': {err}")
+                self.loadFailed = True
                 return False
             if compatibility.migrated:
                 self.logger.info(
@@ -2492,12 +2495,15 @@ class schematicScene(editorScene):
 
         except (orjson.JSONDecodeError, FileNotFoundError) as e:
             self.logger.error(f"File error while loading schematic: {e}")
+            self.loadFailed = True
             return False
         except KeyError as e:
             self.logger.error(f"Invalid schematic format - missing key: {e}")
+            self.loadFailed = True
             return False
         except Exception as e:
             self.logger.error(f"Unexpected error loading schematic: {e}")
+            self.loadFailed = True
             return False
 
     def _logRecordDiagnostics(self, itemData: List[Dict]) -> None:
@@ -2530,14 +2536,31 @@ class schematicScene(editorScene):
 
     def createSchematicItems(self, itemsList: List[Dict]):
         factory = lj.schematicItems(self)
+        knownTypes = factory._creators.keys()
         for itemDict in itemsList:
-            itemShape = factory.create(itemDict)
+            try:
+                itemShape = factory.create(itemDict)
+            except Exception as e:
+                itemShape = None
+                self.logger.error(
+                    f"Schematic record skipped on load "
+                    f"({itemDict.get('type') if isinstance(itemDict, dict) else '?'}): {e}")
+            if itemShape is None:
+                # Records of a known type that yield no shape are lost data;
+                # unknown record kinds (markers, future types) are not.
+                if isinstance(itemDict, dict) and itemDict.get("type") in knownTypes:
+                    self.droppedLoadRecords += 1
+                continue
             if (isinstance(itemShape,
                            shp.schematicSymbol) and itemShape.counter > self.instanceCounter):
                 self.instanceCounter = itemShape.counter + 1
 
-            if itemShape is not None:
-                self.addItem(itemShape)
+            self.addItem(itemShape)
+        if self.droppedLoadRecords:
+            self.logger.error(
+                f"{self.droppedLoadRecords} schematic record(s) could not be "
+                "reconstructed; the in-memory design is incomplete. Saving "
+                "over the file is blocked on close.")
 
     def viewObjProperties(self):
         """

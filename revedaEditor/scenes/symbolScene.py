@@ -625,6 +625,8 @@ class symbolScene(editorScene):
         return False
 
     def loadDesign(self, filePathObj: pathlib.Path) -> bool:
+        self.loadFailed = False
+        self.droppedLoadRecords = 0
         try:
             with filePathObj.open("rb") as file:
                 decodedData = orjson.loads(file.read())
@@ -635,7 +637,8 @@ class symbolScene(editorScene):
                 for err in error.errors or [str(error)]:
                     self.logger.error(
                         f"Symbol compatibility error in '{filePathObj.name}': {err}")
-                return
+                self.loadFailed = True
+                return False
             if compatibility.migrated:
                 self.logger.info(
                     f"Migrated symbol schema {compatibility.sourceVersion} "
@@ -659,16 +662,19 @@ class symbolScene(editorScene):
             self.logger.error(f"File error while loading symbol: {e}")
             self.attributeList = []
             self.clear()
+            self.loadFailed = True
             return False
         except KeyError as e:
             self.logger.error(f"Invalid symbol format - missing key: {e}")
             self.attributeList = []
             self.clear()
+            self.loadFailed = True
             return False
         except Exception as e:
             self.logger.error(f"Unexpected error loading symbol: {e}")
             self.attributeList = []
             self.clear()
+            self.loadFailed = True
             return False
         finally:
             self.blockSignals(False)
@@ -680,7 +686,15 @@ class symbolScene(editorScene):
             if itemDict:
                 itemType = itemDict.get("type", None)
                 if itemType in self.symbolShapes:
-                    itemShape = factory.create(itemDict)
+                    try:
+                        itemShape = factory.create(itemDict)
+                    except Exception as e:
+                        itemShape = None
+                        self.logger.error(
+                            f"Symbol record skipped on load ({itemType}): {e}")
+                    if itemShape is None:
+                        self.droppedLoadRecords += 1
+                        continue
                     if itemType == "label":
                         itemShape.setOpacity(1)
                     self.addItem(itemShape)

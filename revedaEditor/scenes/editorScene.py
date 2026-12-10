@@ -70,6 +70,13 @@ class editorScene(QGraphicsScene):
         self.undoStack.setUndoLimit(99)
         self.itemsRefSet: set[QGraphicsItem] = set()
 
+        # Short-load protection: loadDesign failed outright, or individual
+        # records could not be reconstructed. While either is set the editor
+        # must not write the scene back over the file on disk — what is in
+        # memory is incomplete, so saving would destroy data.
+        self.loadFailed = False
+        self.droppedLoadRecords = 0
+
         # Group selection-related attributes
         self.partialSelection = False
         self.selectionRectItem: Union[QGraphicsRectItem, None] = None
@@ -961,3 +968,9 @@ class editorScene(QGraphicsScene):
     @property
     def draftPen(self):
         return self._draftPen
+
+    @property
+    def loadIncomplete(self) -> bool:
+        """True when the scene does not faithfully represent the file on disk
+        because the load failed or some records could not be reconstructed."""
+        return self.loadFailed or self.droppedLoadRecords > 0

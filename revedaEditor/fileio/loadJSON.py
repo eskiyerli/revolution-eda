@@ -517,9 +517,19 @@ class schematicItems:
                     return None
 
     def createDraftSymbol(self, item: dict, symbolInstance: shp.schematicSymbol):
-        rectItem = shp.symbolRectangle(
-            QPoint(item["br"][0], item["br"][1]), QPoint(item["br"][2], item["br"][3])
-        )
+        # Older or hand-written records may lack the cached bounding box;
+        # fall back to a small placeholder rather than dropping the instance.
+        bounds = item.get("br")
+        if isinstance(bounds, (list, tuple)) and len(bounds) == 4:
+            start = QPoint(bounds[0], bounds[1])
+            end = QPoint(bounds[2], bounds[3])
+        else:
+            start = QPoint(0, 0)
+            end = QPoint(4 * self.snapTuple[0], 4 * self.snapTuple[1])
+            self.scene.logger.warning(
+                f"Instance {item.get('nam', '?')} has no usable bounding box; "
+                "using a placeholder draft outline.")
+        rectItem = shp.symbolRectangle(start, end)
         fixedFont = self.scene.fixedFont
         textItem = shp.text(
             rectItem.start,
