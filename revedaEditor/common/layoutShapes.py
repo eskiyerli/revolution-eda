@@ -185,6 +185,22 @@ class layoutShape(QGraphicsItem):
                     self.setZValue(self._originalZValue)
         return super().itemChange(change, value)
 
+    def _moveArmed(self) -> bool:
+        """Whether the editor is in a move mode.
+
+        Moves are committed through the scene's move-mode group machinery,
+        which snaps to the grid and records undo state. An item that is
+        movable outside a move mode can be dragged while the user is only
+        trying to select, zoom or pan — a shift that follows the raw mouse
+        rather than the snap grid and leaves no undo record."""
+        scene = self.scene()
+        modes = getattr(scene, "editModes", None)
+        return bool(
+            modes is not None
+            and (getattr(modes, "moveItem", False)
+                 or getattr(modes, "constrainedMoveItem", False))
+        )
+
     def _definePensBrushes(self, layer):
         # Create cache key from layer properties
         cache_key = (
@@ -346,7 +362,7 @@ class layoutShape(QGraphicsItem):
     #         self.setFlag(QGraphicsItem.ItemIsMovable, True)
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
-        if self.scene() and self.scene().editModes.moveItem:
+        if self.scene() and self._moveArmed():
             self.setFlag(QGraphicsItem.ItemIsMovable, True)
 
         super().mousePressEvent(event)
@@ -2326,7 +2342,7 @@ class layoutLabel(layoutShape):
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
         if self._layer.selectable:
-            self.setFlag(QGraphicsItem.ItemIsMovable, True)
+            self.setFlag(QGraphicsItem.ItemIsMovable, self._moveArmed())
             self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         else:
             self.setFlag(QGraphicsItem.ItemIsMovable, False)
@@ -2556,7 +2572,7 @@ class layoutPin(layoutShape):
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         super().mousePressEvent(event)
         if self._layer.selectable:
-            self.setFlag(QGraphicsItem.ItemIsMovable, True)
+            self.setFlag(QGraphicsItem.ItemIsMovable, self._moveArmed())
             self.setFlag(QGraphicsItem.ItemIsSelectable, True)
             if self._stretchActive():
                 self.setFlag(QGraphicsItem.ItemIsMovable, False)
@@ -2598,7 +2614,7 @@ class layoutPin(layoutShape):
             super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
-        self.setFlag(QGraphicsItem.ItemIsMovable, True)
+        self.setFlag(QGraphicsItem.ItemIsMovable, False)
         super().mouseReleaseEvent(event)
         if self.stretch and self._stretchSide is not None:
             self._pushStretchUndo()
@@ -2738,7 +2754,7 @@ class layoutVia(layoutShape):
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
         if self._layer.selectable:
-            self.setFlag(QGraphicsItem.ItemIsMovable, True)
+            self.setFlag(QGraphicsItem.ItemIsMovable, self._moveArmed())
             self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         else:
             self.setFlag(QGraphicsItem.ItemIsMovable, False)
@@ -3087,7 +3103,7 @@ class layoutPolygon(layoutShape):
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         super().mousePressEvent(event)
         if self._layer.selectable:
-            self.setFlag(QGraphicsItem.ItemIsMovable, True)
+            self.setFlag(QGraphicsItem.ItemIsMovable, self._moveArmed())
             self.setFlag(QGraphicsItem.ItemIsSelectable, True)
             if self._stretchActive() and self._points:
                 self.setFlag(QGraphicsItem.ItemIsMovable, False)
@@ -3113,7 +3129,7 @@ class layoutPolygon(layoutShape):
 
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         super().mouseReleaseEvent(event)
-        self.setFlag(QGraphicsItem.ItemIsMovable, True)
+        self.setFlag(QGraphicsItem.ItemIsMovable, False)
         if self.stretch and self._selectedCornerIndex != 999:
             self._pushStretchUndo()
             self._stretchSide = None
