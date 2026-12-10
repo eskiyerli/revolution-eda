@@ -13,7 +13,10 @@
         "F": "fitAction",
         "Delete": "deleteAction",
         "Ctrl+A": "selectAllAction",
-        "Shift+A": "alignItemsAction"
+        "Shift+A": "alignItemsAction",
+        "Ctrl+Z": "undoAction",
+        "Ctrl+Shift+Z": "redoAction",
+        "Ctrl+Y": "redoAction"
     },
     "schematic": {
         "I": "createInstAction",
